@@ -12,6 +12,36 @@ import { read, write } from './storage';
 
 const scheduler = new SourceScheduler();
 const historyLimit = 200;
+const activityKey = 'source-activity';
+interface PlaybackActivity {
+  operationId: string;
+  title: string;
+  artist: string;
+  requestedQuality: string;
+  source?: string;
+  quality?: string;
+}
+interface PlaybackEvent extends PlaybackActivity {
+  id: string;
+  operation: 'playback';
+  stage: 'resolved' | 'failed' | 'cancelled' | 'playing';
+  time: string;
+  message?: string;
+}
+function logPlayback(activity: PlaybackActivity, stage: PlaybackEvent['stage'], message?: string) {
+  try {
+    const event: PlaybackEvent = {
+      ...activity, id: crypto.randomUUID(), operation: 'playback', stage,
+      time: new Date().toISOString(), message,
+    };
+    write(activityKey, [event, ...read<PlaybackEvent[]>(activityKey, [])].slice(0, 200));
+  } catch { /* A logging failure must not interrupt playback. */ }
+}
+function logPlaybackOutcome(id: unknown, stage: 'playing' | 'failed') {
+  if (typeof id !== 'string') return;
+  const activity = read<PlaybackEvent[]>(activityKey, []).find(event => event.operationId === id);
+  if (activity) logPlayback(activity, stage, stage === 'failed' ? '播放器无法读取音频' : undefined);
+}
 const qualities = ['flac24bit', 'flac', '320k', '128k'];
 interface Playlist { id: string; name: string; trackIds: string[]; createdAt: string }
 
@@ -28,6 +58,21 @@ function readHistory() {
 
 async function resolve(id: string, quality: string, exclude: string[], signal?: AbortSignal, suppliedTrack?: ReturnType<typeof getOnlineTrack>) {
   const track = suppliedTrack ?? getOnlineTrack(id);
+  const activity: PlaybackActivity = {
+    operationId: crypto.randomUUID(), title: track.title, artist: track.artist, requestedQuality: quality,
+  };
+  try {
+    const result = await resolveStream(track, quality, exclude, signal);
+    logPlayback({ ...activity, source: result.sourceName, quality: result.quality }, 'resolved');
+    return { ...result, activityId: activity.operationId };
+  } catch (error) {
+    logPlayback(activity, signal?.aborted ? 'cancelled' : 'failed',
+      error instanceof Error ? error.message : undefined);
+    throw error;
+  }
+}
+
+async function resolveStream(track: ReturnType<typeof getOnlineTrack>, quality: string, exclude: string[], signal?: AbortSignal) {
   const position = qualities.indexOf(quality);
   if (position < 0) throw new Error('无效音质');
   await requireAndroidConnection(signal);
@@ -44,7 +89,7 @@ async function resolve(id: string, quality: string, exclude: string[], signal?: 
   }
   let audioUrl = "";
   let gotLink = false;
-  let unsupportedProtocol = false;
+  let invalidLink = false;
   let timedOut = false;
   const resolved = await scheduler.resolve(candidates.map(source => ({
     id: source.id, priority: source.priority, get enabled() { return source.enabled; },
@@ -60,27 +105,26 @@ async function resolve(id: string, quality: string, exclude: string[], signal?: 
     qualities: acceptedQualities, signal, cooldownMs: 0, perSourceTimeoutMs: 21000,
     onFailure: (_sourceId, _quality, reason) => { timedOut ||= reason === 'timeout'; },
     validate: async url => {
-      const parsed = new URL(url);
-      gotLink = true;
+      let parsed: URL;
+      try { parsed = new URL(url); }
+      catch {
+        invalidLink = true;
+        throw new Error('音源返回的地址无效');
+      }
       if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
-        unsupportedProtocol = true;
+        invalidLink = true;
         throw new Error('无效或不支持的音频地址');
       }
-      try {
-        audioUrl = await prepareAudio(url);
-      } catch (error) {
-        if ((error as Error)?.message === "该 HTTP 音频域名尚未开放") unsupportedProtocol = true;
-        throw error;
-      }
+      gotLink = true;
+      audioUrl = await prepareAudio(parsed.href);
     },
   }).catch(async error => {
     await requireAndroidConnection(signal);
     if (error instanceof DOMException && error.name === 'TimeoutError') timedOut = true;
     if (gotLink) {
-      throw new Error(unsupportedProtocol
-        ? '音源返回的地址无效，或该 HTTP 音频域名尚未开放'
-        : '已取得音频链接，但手机未能连接音频服务器，请稍后重试');
+      throw new Error('已取得音频链接，但手机未能连接音频服务器，请稍后重试');
     }
+    if (invalidLink) throw new Error('音源返回的地址无效');
     throw new Error(timedOut ? '音源取链超时，请检查手机网络或代理后重试' : '音源未能解析这首歌，请尝试其他歌曲或音质');
   });
   signal?.throwIfAborted();
@@ -88,7 +132,7 @@ async function resolve(id: string, quality: string, exclude: string[], signal?: 
   try { await saveOnlineTrack(track); } catch { /* Storage already logged the failure. */ }
   return { mode: 'online', sourceId: resolved.sourceId, quality: resolved.quality,
     sourceName: sources.find(source => source.id === resolved.sourceId)?.name || '在线音源',
-    audioUrl, lyricUrl: '/online/' + encodeURIComponent(id) + '/lyrics' };
+    audioUrl, lyricUrl: '/online/' + encodeURIComponent(track.id) + '/lyrics' };
 }
 
 async function playlistRequest(method: string, id: string, action: string, trackId: string, body: Record<string, any>) {
@@ -167,6 +211,16 @@ export async function requestAndroidApi(path: string, init: RequestInit) {
       return { directories: [], tracks: [], onlineTracks: Object.values(onlineTracks).map(publicOnlineTrack),
         favorites: await getAndroidFavorites(), history: readHistory(),
         scan: { running: false, scanned: 0, failed: 0, errors: [] } };
+    case 'home': {
+      const [chartResult, playlistResult] = await Promise.allSettled([
+        listCharts(id, refresh),
+        id === 'kg' ? mobileKugouPlaylists(1, refresh) : discoverPlaylists(id, 1, refresh),
+      ]);
+      return {
+        charts: chartResult.status === 'fulfilled' ? chartResult.value.slice(0, 8) : null,
+        playlists: playlistResult.status === 'fulfilled' ? playlistResult.value.charts.slice(0, 16) : null,
+      };
+    }
     case 'charts':
       return action ? chartTracks(id, action, page, refresh) : { charts: await listCharts(id, refresh) };
     case 'discover':
@@ -204,7 +258,10 @@ export async function requestAndroidApi(path: string, init: RequestInit) {
     case 'sources':
       if (!id) return listSources();
       if (id === 'import') return importSource(body.script, body.url, signal);
-      if (id === 'activity') return [];
+      if (id === 'activity') {
+        if (method === 'DELETE') write(activityKey, []);
+        return read<PlaybackEvent[]>(activityKey, []);
+      }
       if (id === 'settings') {
         if (method === 'PATCH') {
           if (!qualities.includes(body.quality)) throw new Error('无效音质');
@@ -216,7 +273,10 @@ export async function requestAndroidApi(path: string, init: RequestInit) {
       return editSource(id, method, body, action === 'check', signal);
     case 'online':
       if (action === 'resolve') return resolve(id, body.quality || sourceSettings.quality, body.exclude || [], signal);
-      if (action === 'playback-failed') return {};
+      if (action === 'playback-failed') {
+        logPlaybackOutcome(body.activityId, 'failed');
+        return {};
+      }
       if (action === 'lyrics') return { text: await getOnlineLyrics(getOnlineTrack(id), signal) };
       if (action === 'details') return publicOnlineTrack(await enrichOnlineTrack(getOnlineTrack(id), signal));
       break;
@@ -230,6 +290,7 @@ export async function requestAndroidApi(path: string, init: RequestInit) {
       let updated: string[] = [];
       if (method !== 'DELETE') {
         await saveOnlineTrack(getOnlineTrack(id));
+        if (body.logPlayback) logPlaybackOutcome(body.activityId, 'playing');
         const current = readHistory();
         updated = [id, ...current.filter(item => item !== id)].slice(0, historyLimit);
       }

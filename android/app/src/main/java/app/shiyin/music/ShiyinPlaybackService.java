@@ -8,6 +8,7 @@ import android.os.Handler;
 import androidx.annotation.NonNull;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
+import androidx.media3.common.ForwardingSimpleBasePlayer;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
 import androidx.media3.common.PlaybackException;
@@ -32,14 +33,47 @@ public final class ShiyinPlaybackService extends MediaSessionService {
     static ShiyinPlaybackService active;
     private ShiyinBackgroundQueue backgroundQueue;
     private MediaSession session;
+    private SessionPlayer sessionPlayer;
     void configureQueue(org.json.JSONObject config) {
         if (backgroundQueue != null) backgroundQueue.close();
-        Player player = session.getPlayer();
+        Player player = sessionPlayer.delegate();
         int upcoming = player.getCurrentMediaItemIndex() + 1;
         if (upcoming < player.getMediaItemCount()) player.removeMediaItems(upcoming, player.getMediaItemCount());
         backgroundQueue = new ShiyinBackgroundQueue(this, player, config);
+        sessionPlayer.refreshCommands();
     }
-    void stopBackground() { if (backgroundQueue != null) { backgroundQueue.close(); backgroundQueue = null; } }
+    void stopBackground() {
+        if (backgroundQueue == null) return;
+        backgroundQueue.close();
+        backgroundQueue = null;
+        sessionPlayer.refreshCommands();
+    }
+
+    private final class SessionPlayer extends ForwardingSimpleBasePlayer {
+        SessionPlayer(Player player) { super(player); }
+
+        Player delegate() { return getPlayer(); }
+
+        void refreshCommands() { invalidateState(); }
+
+        @Override protected State getState() {
+            State state = super.getState();
+            if (backgroundQueue == null || !backgroundQueue.canSkip()) return state;
+            return state.buildUpon().setAvailableCommands(state.availableCommands.buildUpon()
+                .add(COMMAND_SEEK_TO_NEXT)
+                .add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                .build()).build();
+        }
+
+        @Override protected ListenableFuture<?> handleSeek(int mediaItemIndex, long positionMs, int seekCommand) {
+            if ((seekCommand == COMMAND_SEEK_TO_NEXT || seekCommand == COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    && backgroundQueue != null && backgroundQueue.canSkip()) {
+                backgroundQueue.skip();
+                return Futures.immediateVoidFuture();
+            }
+            return super.handleSeek(mediaItemIndex, positionMs, seekCommand);
+        }
+    }
     void skipBackground() { if (backgroundQueue != null) backgroundQueue.skip(); }
     boolean ownsQueue() { return backgroundQueue != null; }
     private int recoveryAttempts;
@@ -105,7 +139,8 @@ public final class ShiyinPlaybackService extends MediaSessionService {
         });
         PendingIntent activity = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        session = new MediaSession.Builder(this, player).setSessionActivity(activity)
+        sessionPlayer = new SessionPlayer(player);
+        session = new MediaSession.Builder(this, sessionPlayer).setSessionActivity(activity)
             .setCallback(new MediaSession.Callback() {
                 @Override public MediaSession.ConnectionResult onConnect(
                     MediaSession mediaSession, MediaSession.ControllerInfo controller) {

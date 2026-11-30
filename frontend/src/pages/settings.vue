@@ -31,7 +31,7 @@ const sections = ([
   { id: "logs", label: "日志" },
   { id: "backup", label: "备份与恢复" },
   { id: "about", label: "关于" },
-] as const).filter(section => !isAndroidOnline || !["directories", "downloads", "backup", "about", "logs"].includes(section.id));
+] as const).filter(section => !isAndroidOnline || !["directories", "downloads", "backup", "about"].includes(section.id));
 const detail = ref<HTMLElement>();
 const navigation = ref<HTMLElement>();
 const indicatorCenter = ref<number>();

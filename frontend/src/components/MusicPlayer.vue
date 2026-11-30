@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { preferredVariant, trackCover, variantQualityName } from "../services/music";
+import { read as readAndroidStorage, write as writeAndroidStorage } from "../android/storage";
 import { cachedKuwoArtwork } from "../android/artwork";
 import { useTrackArtwork } from "../stores/useTrackArtwork";
 import { androidPlayback, type AndroidPlaybackItem, type AndroidPlaybackState } from "../android/playback";
@@ -188,9 +189,8 @@ function prefetchOrder(after: Track) {
 async function syncServiceQueue() {
   if (!isAndroidOnline || !nativeId) return;
   const { getOnlineTrack } = await import('../../../backend/src/modules/catalog/service');
-  const { read } = await import('../android/storage');
   const tracks = queue.value.filter(track => track.online && track.available).map(track => getOnlineTrack(track.id));
-  await androidPlayback.configureQueue({ tracks, sources: read<unknown[]>('sources', []), quality: preferredQuality.value, mode: playbackMode.value, nextId: nextQueuedId });
+  await androidPlayback.configureQueue({ tracks, sources: readAndroidStorage<unknown[]>('sources', []), quality: preferredQuality.value, mode: playbackMode.value, nextId: nextQueuedId });
 }
 async function prepareNext() {
   if (isAndroidOnline) return;
@@ -348,28 +348,60 @@ const desktopPlayback = (window as Window & {
 let restorePosition: number | undefined;
 let lastSavedProgress = 0;
 
+type AndroidCatalog = typeof import("../../../backend/src/modules/catalog/service");
+let androidCatalog: AndroidCatalog | undefined;
+const androidSnapshotKey = "playback";
+const androidCatalogKey = "playbackCatalog";
+
 function savePlayback() {
-  if (!desktopPlayback) return;
-  if (desktopPlayback.save(JSON.parse(JSON.stringify({
-    queue: queue.value.map((track) => ({ ...track })),
-    current: current.value ? { ...current.value } : null,
+  const snapshot: PlaybackSnapshot = {
+    queue: queue.value,
+    current: current.value,
     progress: restorePosition ?? progress.value,
     mode: playbackMode.value,
     nextQueuedId,
-  })))) lastSavedProgress = progress.value;
+  };
+  if (isAndroidOnline) {
+    try {
+      writeAndroidStorage(androidSnapshotKey, snapshot);
+      lastSavedProgress = progress.value;
+    } catch (error) {
+      console.warn("Unable to save playback snapshot", error);
+    }
+  } else if (desktopPlayback?.save(JSON.parse(JSON.stringify(snapshot)))) {
+    lastSavedProgress = progress.value;
+  }
 }
 
-if (desktopPlayback) {
-  const saved = desktopPlayback.read();
-  if (saved) {
-    queue.value = saved.queue;
-    current.value = saved.current;
-    duration.value = saved.current?.duration ?? 0;
-    progress.value = saved.progress;
-    restorePosition = saved.current ? saved.progress : undefined;
-    playbackMode.value = saved.mode;
-    nextQueuedId = saved.nextQueuedId;
-  }
+function restorePlayback(saved: PlaybackSnapshot) {
+  queue.value = saved.queue;
+  current.value = saved.current;
+  duration.value = saved.current?.duration ?? 0;
+  progress.value = saved.progress;
+  lastSavedProgress = saved.progress;
+  restorePosition = saved.current ? saved.progress : undefined;
+  playbackMode.value = saved.mode;
+  nextQueuedId = saved.nextQueuedId;
+}
+
+function saveAndroidCatalog() {
+  if (!androidCatalog) return;
+  const ids = new Set(queue.value.filter(track => track.online).map(track => track.id));
+  if (current.value?.online) ids.add(current.value.id);
+  const tracks = [...ids].flatMap(id => {
+    try { return [androidCatalog!.getOnlineTrack(id)]; }
+    catch { return []; }
+  });
+  try { writeAndroidStorage(androidCatalogKey, tracks); }
+  catch (error) { console.warn("Unable to save playback catalog", error); }
+}
+
+if (desktopPlayback || isAndroidOnline) {
+  const saved = isAndroidOnline
+    ? readAndroidStorage<PlaybackSnapshot>(androidSnapshotKey, { queue: [], current: null, progress: 0, mode: "" })
+    : desktopPlayback?.read();
+  const hasSnapshot = saved != null && Array.isArray(saved.queue) && !!saved.mode;
+  if (hasSnapshot) restorePlayback(saved);
 
   watch([queue, current, playbackMode, playing], savePlayback, { deep: true });
   watch(progress, (value) => {
@@ -377,7 +409,42 @@ if (desktopPlayback) {
   });
   onMounted(() => window.addEventListener("beforeunload", savePlayback));
   onUnmounted(() => window.removeEventListener("beforeunload", savePlayback));
+
+  if (isAndroidOnline) {
+    watch([queue, current], saveAndroidCatalog);
+    onMounted(async () => {
+      const request = lyricRequest;
+      const onHidden = () => { if (document.hidden) savePlayback(); };
+      document.addEventListener("visibilitychange", onHidden);
+      removePlaybackSaveListener = () => document.removeEventListener("visibilitychange", onHidden);
+      try {
+        const catalog = await import("../../../backend/src/modules/catalog/service");
+        catalog.cacheCatalogTracks(readAndroidStorage<import("../../../backend/src/modules/catalog/service").OnlineTrack[]>(androidCatalogKey, []));
+        androidCatalog = catalog;
+        const state = await androidPlayback.control({ action: "state" });
+        if (request !== lyricRequest) { saveAndroidCatalog(); return; }
+        if (!hasSnapshot && !current.value && !queue.value.length) {
+          const history = readAndroidStorage<string[]>("history", []).flatMap(id =>
+            catalog.onlineTracks[id] ? [catalog.publicOnlineTrack(catalog.onlineTracks[id])] : []);
+          const track = history.find(item => item.id === state.trackId) ?? history[0];
+          restorePlayback({ queue: history, current: track ?? null, progress: 0, mode: playbackMode.value });
+        }
+        const activeTrack = state.id && queue.value.find(track => track.id === state.trackId);
+        if (activeTrack && !state.ended && !state.failed) {
+          current.value = activeTrack;
+          nativeId = state.id;
+          restorePosition = undefined;
+          updateLyrics("/online/" + encodeURIComponent(activeTrack.id) + "/lyrics", ++lyricRequest);
+          applyNativeState(state);
+        }
+      } catch (error) {
+        message(error);
+      }
+    });
+  }
 }
+let removePlaybackSaveListener: (() => void) | undefined;
+onUnmounted(() => removePlaybackSaveListener?.());
 
 const lyricContainer = ref<HTMLElement>();
 const followLyrics = ref(true);
@@ -675,7 +742,7 @@ async function resumePlayback() {
     if (first) void play(first, !queue.value.length);
     return;
   }
-  if (!playbackUrl.value || (isAndroidOnline && !nativeId)) {
+  if (isAndroidOnline ? !nativeId : !playbackUrl.value) {
     void play(current.value, false, false, restorePosition);
     return;
   }
@@ -848,6 +915,7 @@ onMounted(() => {
 onUnmounted(() => systemMedia?.dispose());
 
 watch(current, (track) => emit("current", track));
+onMounted(() => { if (current.value) emit("current", current.value); });
 watch(playing, (value) => emit("playing", value));
 onMounted(() => window.addEventListener("keydown", key));
 onUnmounted(() => {

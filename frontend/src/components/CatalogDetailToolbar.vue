@@ -29,7 +29,7 @@ function submitToolbarSearch() {
 
 <template>
   <button type="button" class="chart-back" :aria-label="backLabel" :title="backLabel" @click="emit('back')">
-    <AppIcon name="back" :size="16" />
+    <AppIcon name="back" :size="21" />
   </button>
   <RefreshButton class="chart-detail-refresh" :loading="loading && refreshing" :disabled="loading" @click="refresh" />
   <form class="chart-toolbar-search" role="search" @submit.prevent="submitToolbarSearch">

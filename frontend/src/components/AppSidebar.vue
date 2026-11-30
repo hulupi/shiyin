@@ -16,7 +16,7 @@ const menus = [
   "下载管理",
   "播放历史",
   "设置",
-].filter(name => !isAndroidOnline || !["首页", "本地音乐", "下载管理"].includes(name));
+].filter(name => !isAndroidOnline || !["本地音乐", "下载管理"].includes(name));
 </script>
 <template>
   <aside class="sidebar" :class="{ 'mobile-drawer': mobileDrawer }">

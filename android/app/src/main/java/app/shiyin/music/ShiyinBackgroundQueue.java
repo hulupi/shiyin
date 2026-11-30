@@ -117,10 +117,14 @@ final class ShiyinBackgroundQueue {
     }
 
     private JSONObject nextTrack(String after) {
+        return nextTrack(after, true);
+    }
+
+    private JSONObject nextTrack(String after, boolean consumeForcedId) {
         if (tracks.length() == 0) return null;
         if (!forcedId.isEmpty()) {
             String forced = forcedId;
-            forcedId = "";
+            if (consumeForcedId) forcedId = "";
             for (int i = 0; i < tracks.length(); i++) {
                 if (tracks.optJSONObject(i).optString("id").equals(forced)) return tracks.optJSONObject(i);
             }
@@ -143,10 +147,16 @@ final class ShiyinBackgroundQueue {
 
     void ended() { prefetch(); }
 
+    boolean canSkip() {
+        return !closed && player.getCurrentMediaItem() != null
+            && (player.hasNextMediaItem() || (requested != null && !replacing) || nextTrack(currentId(), false) != null);
+    }
+
     void skip() {
         if (player.hasNextMediaItem()) { player.seekToNextMediaItem(); player.prepare(); player.play(); return; }
+        JSONObject prefetched = replacing ? null : requested;
         cancel();
-        JSONObject next = nextTrack(currentId());
+        JSONObject next = prefetched != null ? prefetched : nextTrack(currentId());
         if (next != null) resolve(next, true);
     }
 

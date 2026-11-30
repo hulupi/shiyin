@@ -77,8 +77,12 @@ public final class ShiyinNetwork extends Plugin {
                 || url.host().matches("[0-9.]+") || url.host().contains(":")) {
             throw new IOException("需要公开的音频或接口地址");
         }
-        if (!url.isHttps() && (!media || !NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(url.host()))) {
-            throw new IOException("该 HTTP 音频域名尚未开放");
+        if (!url.isHttps()) {
+            if (!media) throw new IOException("在线接口需要 HTTPS 地址");
+            if (!NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(url.host())) {
+                // Some sources return HTTP links for hosts that also serve the same path over HTTPS.
+                url = url.newBuilder().scheme("https").build();
+            }
         }
         return url;
     }
@@ -96,8 +100,9 @@ public final class ShiyinNetwork extends Plugin {
 
     private static Response followPublicRedirects(Interceptor.Chain chain, boolean media) throws IOException {
         Request request = chain.request();
+        HttpUrl initialUrl = publicUrl(request.url().toString(), media);
+        if (!initialUrl.equals(request.url())) request = request.newBuilder().url(initialUrl).build();
         for (int i = 0; i < 5; i++) {
-            publicUrl(request.url().toString(), media);
             Response response = chain.proceed(request);
             String location = response.header("Location");
             int code = response.code();
