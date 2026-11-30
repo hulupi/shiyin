@@ -14,6 +14,7 @@ import appLogo from "../../../fpk/ICON_256.PNG?url";
 import {
   library,
   preferredQuality,
+  singleSourceFallback,
   refreshLibrary,
   scanLibrary,
 } from "../stores/library";
@@ -110,6 +111,17 @@ async function saveQuality() {
     });
   } catch (e) {
     message(e);
+  }
+}
+async function saveSourceFallback(value: string | number | boolean) {
+  try {
+    const settings = await api("/sources/settings", {
+      method: "PATCH",
+      body: JSON.stringify({ singleSource: value === true }),
+    });
+    singleSourceFallback.value = settings.singleSource === true;
+  } catch (error) {
+    message(error);
   }
 }
 type DownloadSettings = PlaybackDownloadSettings & {
@@ -310,7 +322,7 @@ const musicDirectoryPlaceholder = chooseDirectory
           <div class="section-heading">
             <div>
               <h2>在线播放音质</h2>
-              <p>优先尝试所选音质，再按音源顺序降级。</p>
+              <p>{{ singleSourceFallback ? "在第一个兼容音源内降低音质。" : "同音质按顺序尝试多个音源，再降低音质。" }}</p>
             </div>
           </div>
           <el-select
@@ -323,6 +335,12 @@ const musicDirectoryPlaceholder = chooseDirectory
               value="flac24bit"
               label="Hi-Res"
           /></el-select>
+          <el-switch
+            :model-value="singleSourceFallback"
+            aria-label="单音源降级"
+            active-text="单音源降级"
+            @change="saveSourceFallback"
+          />
         </section>
         <section v-show="activeSection === 'downloads'" class="settings-panel">
           <div class="section-heading">

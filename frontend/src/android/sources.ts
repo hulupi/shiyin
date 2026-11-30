@@ -10,7 +10,7 @@ const active = new Map<string, Set<AbortController>>();
 let workerCount = 0;
 
 export const sources: SourceEntry[] = sourceRecords;
-export const sourceSettings = read('sourceSettings', { quality: '320k' });
+export const sourceSettings = { singleSource: false, ...read<{ quality: string; singleSource?: boolean }>('sourceSettings', { quality: '320k' }) };
 export function saveSourceSettings() { write('sourceSettings', sourceSettings); }
 
 function save(entries: SavedSource[]) {

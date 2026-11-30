@@ -14,8 +14,8 @@ export async function startSourceRuntime(input, bootstrap, postMessage, subscrib
   let scriptEvaluated = false;
   let initialization;
 
-  function evaluate(code) {
-    deadline = Date.now() + 1000;
+  function evaluate(code, executionLimitMs = 1000) {
+    deadline = Date.now() + executionLimitMs;
     const result = vm.evalCode(code);
     if (result.error) { const error = vm.dump(result.error); result.error.dispose(); throw new Error(error?.message || '音源执行失败'); }
     result.value.dispose();
@@ -81,7 +81,7 @@ export async function startSourceRuntime(input, bootstrap, postMessage, subscrib
     
     evaluate(`globalThis.__sourceEnvironment = ${JSON.stringify(input.environment || "desktop")}; globalThis.__scriptInfo = ${JSON.stringify(input.info)};`);
     evaluate(bootstrap);
-    evaluate(input.script);
+    evaluate(input.script, 5000);
     scriptEvaluated = true;
     if (initialization) postMessage(initialization);
   } catch { fail(); }

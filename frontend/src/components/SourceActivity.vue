@@ -61,8 +61,8 @@ const entries = ref<Activity[]>([]);
 const groups = computed(() => {
   const operations = new Map<string, { latest: Activity; events: Activity[] }>();
   for (const event of entries.value) {
-    // Older logs may still contain separate HTTP response events.
-    if (event.stage === "response") continue;
+    // Older logs may still contain source plans and separate HTTP responses.
+    if (event.stage === "plan" || event.stage === "response") continue;
     if (filter.value === "exception") {
       if (event.stage !== "failed" && event.stage !== "source-failed") continue;
     } else if (filter.value !== "all" && event.operation !== filter.value) continue;

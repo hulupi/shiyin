@@ -14,7 +14,7 @@ export const sources:SourceEntry[]=loadRecords<SourceEntry>('sources').map(sourc
   ...source,
   capabilities: Object.fromEntries(Object.entries(source.capabilities).filter(([platform]) => supportedPlatforms.has(platform))),
 }));
-export const sourceSettings=loadSetting('sources',{quality:'320k'});
+export const sourceSettings={ singleSource: false, ...loadSetting<{ quality: string; singleSource?: boolean }>('sources', { quality: '320k' }) };
 export async function saveSourceSettings(){saveSetting('sources',sourceSettings);}
 export async function saveSources(){replaceRecords('sources',sources);}
 
@@ -83,6 +83,6 @@ export async function removeSource(entry:SourceEntry) {cancelSource(entry.id);so
 export async function requestSource(entry:SourceEntry,request:unknown,signal?:AbortSignal,onTrace?:(trace:RequestTrace)=>void) {
   if(!entry.enabled)throw new Error('音源已停用');
   const controller=new AbortController();const group=active.get(entry.id)||new Set<AbortController>();group.add(controller);active.set(entry.id,group);
-  try {const script=readScript(entry.id);return await runSource(script,scriptInfo(script),request,signal?AbortSignal.any([signal,controller.signal]):controller.signal,onTrace);}
+  try {const script=readScript(entry.id);return await runSource(script,scriptInfo(script),request,signal?AbortSignal.any([signal,controller.signal]):controller.signal,onTrace,entry.id);}
   finally{group.delete(controller);if(!group.size)active.delete(entry.id);}
 }

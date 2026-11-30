@@ -56,13 +56,13 @@ function readHistory() {
   return history;
 }
 
-async function resolve(id: string, quality: string, exclude: string[], signal?: AbortSignal, suppliedTrack?: ReturnType<typeof getOnlineTrack>) {
+async function resolve(id: string, quality: string, exclude: string[], signal?: AbortSignal, suppliedTrack?: ReturnType<typeof getOnlineTrack>, singleSource = sourceSettings.singleSource) {
   const track = suppliedTrack ?? getOnlineTrack(id);
   const activity: PlaybackActivity = {
     operationId: crypto.randomUUID(), title: track.title, artist: track.artist, requestedQuality: quality,
   };
   try {
-    const result = await resolveStream(track, quality, exclude, signal);
+    const result = await resolveStream(track, quality, exclude, signal, singleSource);
     logPlayback({ ...activity, source: result.sourceName, quality: result.quality }, 'resolved');
     return { ...result, activityId: activity.operationId };
   } catch (error) {
@@ -72,18 +72,20 @@ async function resolve(id: string, quality: string, exclude: string[], signal?: 
   }
 }
 
-async function resolveStream(track: ReturnType<typeof getOnlineTrack>, quality: string, exclude: string[], signal?: AbortSignal) {
+async function resolveStream(track: ReturnType<typeof getOnlineTrack>, quality: string, exclude: string[], signal?: AbortSignal, singleSource = sourceSettings.singleSource) {
   const position = qualities.indexOf(quality);
   if (position < 0) throw new Error('无效音质');
   await requireAndroidConnection(signal);
   const acceptedQualities = qualities.slice(position);
   const enabled = sources.filter(source => source.enabled);
   if (!enabled.length) throw new Error('没有已启用的音源，请在设置中导入或启用音源');
-  const candidates = enabled.filter(source => {
+  const compatible = enabled.filter(source => {
     const capability = source.capabilities[track.platform];
-    return !exclude.includes(source.id) && capability?.actions.includes('musicUrl')
+    return capability?.actions.includes('musicUrl')
       && capability.qualitys.some(item => acceptedQualities.includes(item));
   });
+  const candidates = (singleSource ? compatible.sort((a, b) => a.priority - b.priority).slice(0, 1) : compatible)
+    .filter(source => !exclude.includes(source.id));
   if (!candidates.length) {
     throw new Error(exclude.length ? '可用音源的音频都未能播放，请稍后重试' : '已启用音源不支持这首歌的平台或所选音质');
   }
@@ -264,8 +266,10 @@ export async function requestAndroidApi(path: string, init: RequestInit) {
       }
       if (id === 'settings') {
         if (method === 'PATCH') {
-          if (!qualities.includes(body.quality)) throw new Error('无效音质');
-          sourceSettings.quality = body.quality;
+          if (body.quality !== undefined && !qualities.includes(body.quality)) throw new Error('无效音质');
+          if (body.singleSource !== undefined && typeof body.singleSource !== 'boolean') throw new Error('无效降级模式');
+          if (body.quality !== undefined) sourceSettings.quality = body.quality;
+          if (body.singleSource !== undefined) sourceSettings.singleSource = body.singleSource;
           saveSourceSettings();
         }
         return sourceSettings;
@@ -303,6 +307,6 @@ export async function requestAndroidApi(path: string, init: RequestInit) {
   throw new Error('此功能在安卓端不可用');
 }
 
-export function resolveBackgroundTrack(track: ReturnType<typeof getOnlineTrack>, quality: string) {
-  return resolve(track.id, quality, [], undefined, track);
+export function resolveBackgroundTrack(track: ReturnType<typeof getOnlineTrack>, quality: string, singleSource: boolean) {
+  return resolve(track.id, quality, [], undefined, track, singleSource);
 }

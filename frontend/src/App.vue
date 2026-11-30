@@ -17,6 +17,7 @@ import { backFromAndroidDetail, currentPage, routeNames } from "./services/route
 import {
   library,
   preferredQuality,
+  singleSourceFallback,
   refreshLibrary,
   toggleFavorite,
 } from "./stores/library";
@@ -133,6 +134,7 @@ onMounted(async () => {
     requestApi("/sources/settings")
       .then((settings) => {
         preferredQuality.value = settings.quality;
+        singleSourceFallback.value = settings.singleSource === true;
       })
       .catch(reportError),
   ]);

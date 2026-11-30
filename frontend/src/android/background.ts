@@ -31,7 +31,7 @@ Object.assign(globalThis, {
   async shiyinResolve(token: number, track: unknown, quality: string) {
     try {
       const { resolveBackgroundTrack } = await import('./api');
-      const result = await resolveBackgroundTrack(track as Parameters<typeof resolveBackgroundTrack>[0], quality);
+      const result = await resolveBackgroundTrack(track as Parameters<typeof resolveBackgroundTrack>[0], quality, config.singleSource === true);
       host.resolved(token, JSON.stringify(result), '');
     } catch (error) {
       host.resolved(token, '', error instanceof Error ? error.message : '后台取链失败');

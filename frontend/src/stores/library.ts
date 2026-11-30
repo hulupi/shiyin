@@ -18,6 +18,7 @@ export const library = ref<LibraryState>({
   scan: { running: false, scanned: 0, failed: 0, errors: [] },
 });
 export const preferredQuality = ref("320k");
+export const singleSourceFallback = ref(false);
 export const playbackFallback = ref<Track[]>();
 export const libraryLoading = ref(true);
 export async function refreshLibrary() {

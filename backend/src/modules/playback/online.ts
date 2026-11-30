@@ -7,6 +7,7 @@ import { authorizedFile } from '../library/service.js';
 import { sources, importSource, importSourceUrl, checkSource, removeSource, requestSource, saveSources, cancelSource, sourceSettings, saveSourceSettings } from '../sources/service.js';
 import { loadBindings, saveBinding, removeLocalBindings } from '../../db/database.js';
 import { SourceScheduler } from '../sources/scheduler.js';
+import { checkEndpoint, coolDownEndpoint, endpointKey, endpointTimedOut } from '../sources/endpoint-cooldown.js';
 import { SOURCE_ATTEMPT_TIMEOUT } from '../sources/timeouts.js';
 import { clearSourceActivity, listSourceActivity, recordPlaybackOutcome, sourceActivity, type SourceActivity } from '../sources/activity.js';
 import { getOnlineCover } from '../catalog/cover.js';
@@ -24,7 +25,7 @@ const bindings=loadBindings();
 export function clearLocalBindings(id:string){for(const key of Object.keys(bindings))if(bindings[key]===id)delete bindings[key];removeLocalBindings(id);}
 const qualityOrder=['flac24bit','flac','320k','128k'];
 
-export async function resolveOnlineAudio(track:OnlineTrack,quality:string,excluded:string[]=[],signal?:AbortSignal,rejectedSourcesByQuality?:ReadonlyMap<string,ReadonlySet<string>>,activity?:SourceActivity) {
+export async function resolveOnlineAudio(track:OnlineTrack,quality:string,excluded:string[]=[],signal?:AbortSignal,rejectedSourcesByQuality?:ReadonlyMap<string,ReadonlySet<string>>,activity?:SourceActivity,singleSource=false) {
   if(!qualityOrder.includes(quality))throw new Error('无效音质');
   signal?.throwIfAborted();
   const checkNetwork = () => {
@@ -41,13 +42,13 @@ export async function resolveOnlineAudio(track:OnlineTrack,quality:string,exclud
   });
   if (!compatible.length) throw new Error('已启用音源不支持这首歌的平台或所选音质');
   const ordered = [...sources].sort((a,b)=>a.priority-b.priority);
+  const candidates = singleSource ? compatible.sort((a, b) => a.priority - b.priority).slice(0, 1) : ordered;
   const position = (id:string) => ordered.findIndex(source=>source.id===id)+1;
   const trace = (id:string, quality:string) => (request: import('../sources/network.js').RequestTrace) => activity?.record('request', {
     source:sourceName(id),quality,requestUrl:request.url,method:request.method,
   });
-  activity?.record('plan',{message:'本次音源顺序：'+ordered.map((source,index)=>`${index+1}. ${source.name}${source.enabled?'':'（停用）'}`).join(' → ')+'；同音质按此顺序尝试，不支持的平台或音质会跳过'});
   let timedOut = false;
-  const result = await scheduler.resolve(ordered.filter(entry=>entry.enabled).filter(entry=>!excluded.includes(entry.id)).map(entry=>({
+  const result = await scheduler.resolve(candidates.filter(entry=>entry.enabled).filter(entry=>!excluded.includes(entry.id)).map(entry=>({
     id:entry.id,get enabled(){return entry.enabled;},priority:entry.priority,
     platforms:Object.keys(entry.capabilities).filter(platform=>entry.capabilities[platform].actions.includes('musicUrl')),
     qualities:entry.capabilities[track.platform]?.qualitys||[],
@@ -55,7 +56,19 @@ export async function resolveOnlineAudio(track:OnlineTrack,quality:string,exclud
       const result=await requestSource(entry,{source:track.platform,action:'musicUrl',info:{type:request.quality,musicInfo:track.musicInfo}},signal,trace(entry.id,request.quality));
       if(typeof result!=='string')throw new Error('音源没有返回播放链接');activity?.record('audio-url',{source:entry.name,quality:request.quality,audioUrl:result});return result;
     },
-  })),{platform:track.platform,songId:track.songId},{qualities,signal,rejectedSourcesByQuality,cooldownMs:0,perSourceTimeoutMs:SOURCE_ATTEMPT_TIMEOUT,totalTimeoutMs:180000,validate:validateAudio,
+  })),{platform:track.platform,songId:track.songId},{qualities,signal,rejectedSourcesByQuality,cooldownMs:0,perSourceTimeoutMs:SOURCE_ATTEMPT_TIMEOUT,totalTimeoutMs:180000,validate: async (url, signal, { sourceId }) => {
+      const origin = endpointKey(sourceId, 'AUDIO', url, true);
+      const path = endpointKey(sourceId, 'AUDIO', url);
+      checkEndpoint(origin);
+      checkEndpoint(path);
+      try {
+        await validateAudio(url, signal);
+      } catch (error) {
+        if (!signal.aborted && endpointTimedOut(error)) coolDownEndpoint(origin);
+        if (error instanceof Error && error.message === '音频地址不可用（HTTP 404）') coolDownEndpoint(path);
+        throw error;
+      }
+    },
     onAttempt: activity && ((id, quality) => activity.attempt(sourceName(id), quality,position(id))),
     onSkip:(id,quality,reason)=>activity?.record('skipped',{source:sourceName(id),quality,sourcePosition:position(id),message:reason==='rejected'?'本次下载中已失败，跳过此音源和音质':reason==='unsupported'?'不支持当前平台或音质':'音源处于冷却期'}),
     onFailure: (id, quality, reason, message) => {
@@ -92,8 +105,13 @@ onlineRouter.post('/online/:id/playback-failed', (req, res) => {
 onlineRouter.get('/sources',(_req,res)=>res.json([...sources].sort((a,b)=>a.priority-b.priority)));
 onlineRouter.get('/sources/settings',(_req,res)=>res.json(sourceSettings));
 onlineRouter.patch('/sources/settings',async(req,res)=>{
-  if(!qualityOrder.includes(req.body.quality))return res.status(400).json({error:'无效音质'});
-  sourceSettings.quality=req.body.quality;await saveSourceSettings();res.json(sourceSettings);
+  const { quality, singleSource } = req.body ?? {};
+  if (quality !== undefined && !qualityOrder.includes(quality)) return res.status(400).json({error:'无效音质'});
+  if (singleSource !== undefined && typeof singleSource !== 'boolean') return res.status(400).json({error:'无效降级模式'});
+  if (quality !== undefined) sourceSettings.quality = quality;
+  if (singleSource !== undefined) sourceSettings.singleSource = singleSource;
+  await saveSourceSettings();
+  res.json(sourceSettings);
 });
 onlineRouter.post('/sources/import', async (req, res) => {
   const { script, url } = req.body ?? {};
@@ -222,7 +240,7 @@ onlineRouter.post('/online/:id/resolve',async(req,res)=>{
   }
   const excluded=Array.isArray(req.body.exclude)?req.body.exclude.filter((value:unknown)=>typeof value==='string').slice(0,20):[];
   const controller=new AbortController();res.once('close',()=>controller.abort());
-  const result = await resolveOnlineAudio(track, quality, excluded, controller.signal, undefined, activity).catch(error => {
+  const result = await resolveOnlineAudio(track, quality, excluded, controller.signal, undefined, activity, sourceSettings.singleSource).catch(error => {
     activity.record(controller.signal.aborted ? 'cancelled' : 'failed');
     throw error;
   });

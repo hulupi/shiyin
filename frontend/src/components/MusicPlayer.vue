@@ -19,6 +19,7 @@ const mediaControl = createPlaybackControl();
 import {
   library,
   preferredQuality,
+  singleSourceFallback,
   playbackFallback,
   refreshLibrary as refresh,
   toggleFavorite as favorite,
@@ -190,7 +191,7 @@ async function syncServiceQueue() {
   if (!isAndroidOnline || !nativeId) return;
   const { getOnlineTrack } = await import('../../../backend/src/modules/catalog/service');
   const tracks = queue.value.filter(track => track.online && track.available).map(track => getOnlineTrack(track.id));
-  await androidPlayback.configureQueue({ tracks, sources: readAndroidStorage<unknown[]>('sources', []), quality: preferredQuality.value, mode: playbackMode.value, nextId: nextQueuedId });
+  await androidPlayback.configureQueue({ tracks, sources: readAndroidStorage<unknown[]>('sources', []), quality: preferredQuality.value, mode: playbackMode.value, singleSource: singleSourceFallback.value, nextId: nextQueuedId });
 }
 async function prepareNext() {
   if (isAndroidOnline) return;
@@ -306,7 +307,7 @@ function applyNativeState(state: AndroidPlaybackState) {
 }
 
 if (isAndroidOnline) {
-  watch([queue, playbackMode], () => { void refreshUpcoming(); }, { deep: true });
+  watch([queue, playbackMode, singleSourceFallback], () => { void refreshUpcoming(); }, { deep: true });
   onMounted(() => {
     const listening = androidPlayback.addListener("state", applyNativeState);
     void listening.catch(message);

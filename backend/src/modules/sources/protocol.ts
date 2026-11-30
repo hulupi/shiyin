@@ -7,7 +7,7 @@ export interface SourceEntry {
 }
 const supportedPlatforms = new Set<string>([...platforms, 'local']);
 export function scriptInfo(script:string) {
-  const header = /^\s*(?:\uFEFF)?\/\*[*!]([\s\S]*?)\*\//.exec(script)?.[1];
+  const header = /^\s*(?:\uFEFF)?\/\*([\s\S]*?)\*\//.exec(script)?.[1];
   const field = (key:string) => new RegExp(`@${key}\\s+([^\\r\\n*]+)`).exec(header || '')?.[1].trim().slice(0,256) || '';
   if(!header || !field('name'))throw new Error('无效音源：脚本开头必须包含 @name 信息');
   return {name:field('name'),version:field('version'),author:field('author'),description:field('description'),homepage:field('homepage'),rawScript:script};
