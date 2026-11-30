@@ -35,8 +35,11 @@ public final class ShiyinPlaybackService extends MediaSessionService {
     private MediaSession session;
     private SessionPlayer sessionPlayer;
     void configureQueue(org.json.JSONObject config) {
-        if (backgroundQueue != null) backgroundQueue.close();
         Player player = sessionPlayer.delegate();
+        MediaItem current = player.getCurrentMediaItem();
+        if (current == null || !current.mediaId.equals(config.optString("currentId"))) return;
+        if (backgroundQueue != null && backgroundQueue.matches(config)) return;
+        if (backgroundQueue != null) backgroundQueue.close();
         int upcoming = player.getCurrentMediaItemIndex() + 1;
         if (upcoming < player.getMediaItemCount()) player.removeMediaItems(upcoming, player.getMediaItemCount());
         backgroundQueue = new ShiyinBackgroundQueue(this, player, config);
@@ -75,6 +78,7 @@ public final class ShiyinPlaybackService extends MediaSessionService {
         }
     }
     void skipBackground() { if (backgroundQueue != null) backgroundQueue.skip(); }
+    void cancelSkip() { if (backgroundQueue != null) backgroundQueue.cancelSkip(); }
     boolean ownsQueue() { return backgroundQueue != null; }
     private int recoveryAttempts;
     private boolean recovering;

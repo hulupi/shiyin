@@ -144,7 +144,10 @@ public final class ShiyinPlayback extends Plugin {
     @PluginMethod public void control(PluginCall call) {
         withPlayer(call, player -> {
             switch (call.getString("action", "")) {
-                case "pause": player.pause(); break;
+                case "pause":
+                    if (ShiyinPlaybackService.active != null) ShiyinPlaybackService.active.cancelSkip();
+                    player.pause();
+                    break;
                 case "next": if (ShiyinPlaybackService.active != null && ShiyinPlaybackService.active.ownsQueue()) ShiyinPlaybackService.active.skipBackground(); else player.seekToNextMediaItem(); break;
                 case "play":
                     if (player.getPlaybackState() == Player.STATE_IDLE) player.prepare();

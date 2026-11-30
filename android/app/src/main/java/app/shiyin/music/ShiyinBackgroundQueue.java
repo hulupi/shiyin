@@ -35,7 +35,7 @@ final class ShiyinBackgroundQueue {
     private boolean ready, busy, closed;
     private int token, attempts, skipped;
     private JSONObject requested;
-    private boolean replacing;
+    private boolean replacing, playAfterSkip;
     private long resumePosition;
     private String lastTrackId;
     private String forcedId;
@@ -87,6 +87,10 @@ final class ShiyinBackgroundQueue {
         main.postDelayed(tick, 2000);
     }
 
+    boolean matches(JSONObject other) {
+        return config.toString().equals(other.toString());
+    }
+
     @JavascriptInterface public String config() { return config.toString(); }
 
     @JavascriptInterface public void request(int id, String method, String options) {
@@ -117,10 +121,10 @@ final class ShiyinBackgroundQueue {
     }
 
     private JSONObject nextTrack(String after) {
-        return nextTrack(after, true);
+        return nextTrack(after, true, false);
     }
 
-    private JSONObject nextTrack(String after, boolean consumeForcedId) {
+    private JSONObject nextTrack(String after, boolean consumeForcedId, boolean manual) {
         if (tracks.length() == 0) return null;
         if (!forcedId.isEmpty()) {
             String forced = forcedId;
@@ -133,7 +137,9 @@ final class ShiyinBackgroundQueue {
         for (int i = 0; i < tracks.length(); i++) {
             if (tracks.optJSONObject(i).optString("id").equals(after)) { index = i; break; }
         }
-        int next = ShiyinQueueOrder.next(index, tracks.length(), config.optString("mode"), new java.util.Random());
+        String mode = config.optString("mode");
+        if (manual && "单曲循环".equals(mode)) mode = "列表循环";
+        int next = ShiyinQueueOrder.next(index, tracks.length(), mode, new java.util.Random());
         return next < 0 ? null : tracks.optJSONObject(next);
     }
 
@@ -147,17 +153,45 @@ final class ShiyinBackgroundQueue {
 
     void ended() { prefetch(); }
 
+    void cancelSkip() { playAfterSkip = false; }
+
     boolean canSkip() {
         return !closed && player.getCurrentMediaItem() != null
-            && (player.hasNextMediaItem() || (requested != null && !replacing) || nextTrack(currentId(), false) != null);
+            && (player.hasNextMediaItem() || busy || nextTrack(currentId(), false, true) != null);
     }
 
     void skip() {
-        if (player.hasNextMediaItem()) { player.seekToNextMediaItem(); player.prepare(); player.play(); return; }
-        JSONObject prefetched = replacing ? null : requested;
+        skip(true);
+    }
+
+    private void skip(boolean manual) {
+        String id = currentId();
+        if (manual && "单曲循环".equals(config.optString("mode")) && player.hasNextMediaItem()) {
+            int index = player.getNextMediaItemIndex();
+            Bundle extras = player.getMediaItemAt(index).mediaMetadata.extras;
+            if (extras != null && id.equals(extras.getString(ShiyinPlaybackService.TRACK_ID))) {
+                player.removeMediaItem(index);
+            }
+        }
+        if (player.hasNextMediaItem()) {
+            player.seekToNextMediaItem();
+            player.prepare();
+            player.play();
+            return;
+        }
+        if (busy && playAfterSkip) return;
+        if (busy && !replacing && (!manual || !id.equals(requested.optString("id")))) {
+            replacing = true;
+            playAfterSkip = manual;
+            resumePosition = 0;
+            return;
+        }
+        JSONObject next = nextTrack(id, true, manual);
+        if (next == null) return;
         cancel();
-        JSONObject next = prefetched != null ? prefetched : nextTrack(currentId());
-        if (next != null) resolve(next, true);
+        playAfterSkip = manual;
+        resolve(next, true);
+        resumePosition = 0;
     }
 
     void playing() { skipped = 0; }
@@ -178,10 +212,10 @@ final class ShiyinBackgroundQueue {
         }
         if (current != null && attempts++ < 2) resolve(current, true);
         else if (++skipped >= Math.max(1, tracks.length())) player.pause();
-        else skip();
+        else skip(false);
     }
 
-    private void cancel() { token++; busy = false; if (workLock.isHeld()) workLock.release(); }
+    private void cancel() { token++; busy = false; playAfterSkip = false; if (workLock.isHeld()) workLock.release(); }
 
     private void resolve(JSONObject track, boolean replace) {
         if (closed) return;
@@ -223,7 +257,8 @@ final class ShiyinBackgroundQueue {
                     .setMediaMetadata(new MediaMetadata.Builder().setTitle(requested.optString("title"))
                         .setArtist(requested.optString("artist")).setAlbumTitle(requested.optString("album"))
                         .setExtras(extras).build()).build();
-                boolean wanted = player.getPlayWhenReady();
+                boolean wanted = player.getPlayWhenReady() || playAfterSkip;
+                playAfterSkip = false;
                 if (replacing) { player.setMediaItem(item, resumePosition); player.prepare(); }
                 else {
                     boolean ended = player.getPlaybackState() == Player.STATE_ENDED;
@@ -234,9 +269,16 @@ final class ShiyinBackgroundQueue {
                 Log.i("ShiyinPlayback", "Background source ready: " + requested.optString("id"));
             } catch (Exception failure) {
                 Log.w("ShiyinPlayback", "Background resolve failed: " + requested.optString("id") + ": " + failure.getMessage());
-                if (++skipped >= Math.max(1, tracks.length())) { player.pause(); return; }
-                JSONObject next = nextTrack(requested.optString("id"));
-                if (next != null) resolve(next, replacing); else player.pause();
+                if (++skipped < tracks.length()) {
+                    JSONObject next = nextTrack(requested.optString("id"), true, true);
+                    if (next != null) {
+                        resolve(next, replacing);
+                        resumePosition = 0;
+                        return;
+                    }
+                }
+                playAfterSkip = false;
+                player.pause();
             }
         });
     }

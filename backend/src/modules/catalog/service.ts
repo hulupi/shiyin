@@ -10,7 +10,8 @@ export interface OnlineTrack extends Track { platform:string; songId:string; mus
 export const onlineTracks:Record<string,OnlineTrack>=Object.fromEntries(loadRecords<OnlineTrack>('online_tracks').map(track=>[track.id,track]));
 const searchCache=new Map<string,OnlineTrack>();
 export async function saveOnlineTrack(track:OnlineTrack){onlineTracks[track.id]=track;upsertRecord('online_tracks',track);}
-export function getOnlineTrack(id:string){const track=searchCache.get(id)||onlineTracks[id];if(!track)throw new Error('歌曲已过期，请重新搜索');return track;}
+export function findOnlineTrack(id:string){return searchCache.get(id)||onlineTracks[id];}
+export function getOnlineTrack(id:string){const track=findOnlineTrack(id);if(!track)throw new Error('歌曲已过期，请重新搜索');return track;}
 export function publicOnlineTrack({musicInfo:_info,image:_image,lyricUrl:_lyric,songId:_songId,...track}:OnlineTrack){
   const variants=track.audioVariants||audioVariants(_info.types);
   return {...track,image:_image,audioVariants:variants,hasCover:true,format:variants.at(-1)?.format||'未知',size:variants.at(-1)?.size||0};

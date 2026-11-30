@@ -18,6 +18,51 @@ const sources = ref<Source[]>([]),
   busy = ref(""),
   error = ref(""),
   success = ref("");
+const details = ref<Source>();
+const showDetails = ref(false);
+const list = ref<HTMLElement>();
+const drag = ref<{ id: string; pointer: number; target: string; from: number }>();
+
+function openDetails(source: Source) {
+  details.value = source;
+  showDetails.value = true;
+}
+
+function reorder(id: string, target: string) {
+  if (busy.value || id === target) return;
+  void operation(id, () => api("/sources/" + id, {
+    method: "PATCH",
+    body: JSON.stringify({ moveTo: target }),
+  }));
+}
+
+function startDrag(event: PointerEvent, id: string, index: number) {
+  if (busy.value || drag.value || event.button !== 0) return;
+  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  drag.value = { id, pointer: event.pointerId, target: id, from: index };
+}
+
+function updateDrag(event: PointerEvent) {
+  const active = drag.value;
+  if (active?.pointer !== event.pointerId) return;
+  const card = document.elementFromPoint(event.clientX, event.clientY)
+    ?.closest<HTMLElement>("[data-source-id]");
+  active.target = card && list.value?.contains(card) ? card.dataset.sourceId ?? active.id : active.id;
+}
+
+function finishDrag(event: PointerEvent) {
+  if (drag.value?.pointer !== event.pointerId) return;
+  if (event.type === "pointerup") updateDrag(event);
+  const { id, target } = drag.value;
+  drag.value = undefined;
+  if (event.type === "pointerup") reorder(id, target);
+}
+
+function moveByKey(index: number, delta: number) {
+  const target = sources.value[index + delta];
+  if (target) reorder(sources.value[index].id, target.id);
+}
+
 const uploader = ref<UploadInstance>();
 const names: Record<string, string> = {
   wy: "网易云",
@@ -55,6 +100,7 @@ async function operation(
   action: () => Promise<unknown>,
   message = "",
 ) {
+  if (busy.value) return;
   busy.value = id;
   error.value = "";
   success.value = "";
@@ -109,6 +155,14 @@ async function importOnline() {
     "音源已导入并完成初始化",
   );
 }
+function checkSource(source: Source) {
+  void operation(
+    source.id,
+    () => api("/sources/" + source.id + "/check", { method: "POST" }),
+    "初始化检查通过，实际取链结果以播放为准",
+  );
+}
+
 async function remove(source: Source) {
   if (await confirmAction(`删除音源「${source.name}」？`))
     await operation(source.id, () =>
@@ -155,87 +209,102 @@ onMounted(() => load().catch((e) => (error.value = e.message)));
     <div v-if="!sources.length" class="inline-empty">
       导入你使用的洛雪 .js 音源文件。可同时启用多个脚本，支持的平台与音质以实际声明为准。
     </div>
-    <div
-      v-for="(source, index) in sources"
-      :key="source.id"
-      class="source-card"
-      :class="{ disabled: !source.enabled }"
-    >
-      <div class="source-index">{{ String(index + 1).padStart(2, "0") }}</div>
-      <div class="source-details">
-        <div class="source-title">
-          <strong :title="source.name">{{ source.name }}</strong>
-          <small v-if="source.version" class="source-version" :title="source.version">{{ source.version }}</small>
-          <span :class="source.enabled ? 'enabled-badge' : 'disabled-badge'">{{
-            source.enabled ? "已启用" : "已停用"
-          }}</span>
+    <div ref="list">
+      <TransitionGroup name="source-order" tag="div">
+        <div
+          v-for="(source, index) in sources"
+          :key="source.id"
+          class="source-card"
+          :data-source-id="source.id"
+          :class="{
+            disabled: !source.enabled,
+            'source-dragging': drag?.id === source.id,
+            'drop-before': drag?.target === source.id && index < drag.from,
+            'drop-after': drag?.target === source.id && index > drag.from,
+          }"
+        >
+          <div class="source-index">
+            <button
+              type="button"
+              class="source-drag"
+              :disabled="!!busy || sources.length < 2"
+              :aria-label="'拖拽排序：' + source.name"
+              title="拖拽排序，也可用方向键"
+              @pointerdown="startDrag($event, source.id, index)"
+              @pointermove="updateDrag"
+              @pointerup="finishDrag"
+              @pointercancel="finishDrag"
+              @lostpointercapture="finishDrag"
+              @keydown.up.prevent="moveByKey(index, -1)"
+              @keydown.down.prevent="moveByKey(index, 1)"
+            >⠿</button>
+            <span>{{ String(index + 1).padStart(2, "0") }}</span>
+          </div>
+          <div class="source-details">
+            <div class="source-title">
+              <strong :title="source.name">{{ source.name }}</strong>
+              <small v-if="source.version" class="source-version" :title="source.version">{{ source.version }}</small>
+              <span :class="source.enabled ? 'enabled-badge' : 'disabled-badge'">{{
+                source.enabled ? "已启用" : "已停用"
+              }}</span>
+            </div>
+          </div>
+          <div class="source-actions">
+            <el-button
+              :disabled="!!busy"
+              @click="
+                operation(source.id, () =>
+                  api('/sources/' + source.id, {
+                    method: 'PATCH',
+                    body: JSON.stringify({ enabled: !source.enabled }),
+                  }),
+                )
+              "
+            >{{ source.enabled ? "停用" : "启用" }}</el-button>
+            <el-dropdown trigger="click" :disabled="!!busy">
+              <el-button
+                class="source-more"
+                :disabled="!!busy"
+                :aria-label="source.name + '的更多操作'"
+              >⋯</el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item @click="openDetails(source)">详情</el-dropdown-item>
+                  <el-dropdown-item @click="checkSource(source)">检查初始化</el-dropdown-item>
+                  <el-dropdown-item divided @click="remove(source)">删除</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </div>
         </div>
-        <p v-if="source.author || source.description" class="source-preview">
-          {{ [source.author, source.description].filter(Boolean).join(" · ") }}
-        </p>
-        <div class="source-capabilities">
-          <span v-for="(capability, platform) in source.capabilities" :key="platform">
-            {{ names[platform] || platform }}
-            <small>{{ capability.qualitys.join(" / ") || capability.actions.join(" / ") }}</small>
-          </span>
-        </div>
-      </div>
-      <div class="source-actions">
-        <el-button
-          :disabled="!!busy || index === 0"
-          title="上移"
-          aria-label="上移"
-          @click="
-            operation(source.id, () =>
-              api('/sources/' + source.id, {
-                method: 'PATCH',
-                body: JSON.stringify({ move: 'up' }),
-              }),
-            )
-          "
-        >↑</el-button>
-        <el-button
-          :disabled="!!busy || index === sources.length - 1"
-          title="下移"
-          aria-label="下移"
-          @click="
-            operation(source.id, () =>
-              api('/sources/' + source.id, {
-                method: 'PATCH',
-                body: JSON.stringify({ move: 'down' }),
-              }),
-            )
-          "
-        >↓</el-button>
-        <el-button
-          :disabled="!!busy"
-          @click="
-            operation(source.id, () =>
-              api('/sources/' + source.id, {
-                method: 'PATCH',
-                body: JSON.stringify({ enabled: !source.enabled }),
-              }),
-            )
-          "
-        >{{ source.enabled ? "停用" : "启用" }}</el-button>
-        <el-button
-          :disabled="!!busy"
-          @click="
-            operation(
-              source.id,
-              () => api('/sources/' + source.id + '/check', { method: 'POST' }),
-              '初始化检查通过，实际取链结果以播放为准',
-            )
-          "
-        >{{ busy === source.id ? "处理中…" : "检查初始化" }}</el-button>
-        <el-button :disabled="!!busy" @click="remove(source)">删除</el-button>
-      </div>
+      </TransitionGroup>
     </div>
     <div class="source-help">
       优先遍历目标音质，全部失败后再降级。支持 lx 事件、请求、常用
       Buffer/加密和压缩 API；依赖完整浏览器 DOM、Node 模块或私有 API
       的脚本暂不兼容。
     </div>
+    <el-dialog
+      v-model="showDetails"
+      :title="details?.name || '音源详情'"
+      width="min(520px, 92vw)"
+      append-to-body
+      @closed="details = undefined"
+    >
+      <div v-if="details" class="source-dialog">
+        <p v-if="details.version" class="source-preview">{{ details.version }}</p>
+        <p v-if="details.author || details.description" class="source-preview">
+          {{ [details.author, details.description].filter(Boolean).join(" · ") }}
+        </p>
+        <div v-if="Object.keys(details.capabilities).length" class="source-capabilities">
+          <span v-for="(capability, platform) in details.capabilities" :key="platform">
+            {{ names[platform] || platform }}
+            <small>{{ capability.qualitys.join(" / ") || capability.actions.join(" / ") }}</small>
+          </span>
+        </div>
+        <p v-else class="source-preview">未声明支持的平台和音质。</p>
+      </div>
+    </el-dialog>
   </section>
 </template>
 
@@ -304,13 +373,63 @@ onMounted(() => load().catch((e) => (error.value = e.message)));
 }
 
 .source-card {
+  position: relative;
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-areas: "index details actions";
   align-items: start;
   gap: 10px;
-  padding: 12px 0;
+  padding: 8px 0;
 }
+
+.source-card.source-dragging {
+  opacity: 0.5;
+}
+
+.source-card.drop-before::after,
+.source-card.drop-after::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset-inline: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--green);
+  pointer-events: none;
+}
+
+.source-card.drop-before::after { top: 0; }
+.source-card.drop-after::after { bottom: 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .source-order-move { transition: transform 180ms ease; }
+  .source-card.drop-before::after,
+  .source-card.drop-after::after {
+    animation: source-drop-line 140ms ease-out;
+  }
+}
+
+@keyframes source-drop-line {
+  from { opacity: 0; transform: scaleX(0.96); }
+  to { opacity: 1; transform: scaleX(1); }
+}
+
+.source-drag {
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  background: transparent;
+  cursor: grab;
+  font-size: 18px;
+  touch-action: none;
+  user-select: none;
+}
+
+.source-drag:active { cursor: grabbing; }
+.source-drag:disabled { cursor: default; opacity: 0.5; }
 
 .source-card + .source-card {
   border-top: 1px solid var(--border);
@@ -324,7 +443,10 @@ onMounted(() => load().catch((e) => (error.value = e.message)));
   grid-area: index;
   color: var(--day-muted, #527b60);
   font-size: 14px;
-  padding-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
 }
 
 .source-details {
@@ -333,6 +455,7 @@ onMounted(() => load().catch((e) => (error.value = e.message)));
 }
 
 .source-title {
+  min-height: 32px;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -364,8 +487,7 @@ onMounted(() => load().catch((e) => (error.value = e.message)));
 }
 
 .source-title strong,
-.source-version,
-.source-preview {
+.source-version {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -377,7 +499,14 @@ onMounted(() => load().catch((e) => (error.value = e.message)));
 }
 .enabled-badge,
 .disabled-badge { flex-shrink: 0; }
+.source-dialog {
+  max-height: 60dvh;
+  overflow-y: auto;
+}
+
 .source-preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   margin: 6px 0 0;
   color: var(--muted);
   font-size: 12px;
@@ -413,16 +542,22 @@ onMounted(() => load().catch((e) => (error.value = e.message)));
   display: flex;
   align-items: center;
   gap: 5px;
-  flex-wrap: wrap;
-  max-width: 245px;
+  flex-wrap: nowrap;
 }
 
-.source-actions button {
+.source-actions .el-button {
+  height: 32px;
+  margin: 0;
   padding: 6px 8px;
   border: 1px solid var(--day-line, #2d3d32);
   border-radius: 4px;
   font-size: 12px;
   color: var(--day-muted, #91ad9b);
+}
+
+.source-actions .source-more {
+  width: 32px;
+  font-size: 18px;
 }
 
 .source-help {
@@ -464,24 +599,13 @@ onMounted(() => load().catch((e) => (error.value = e.message)));
 }
 .source-manager { container-type: inline-size; }
 @container (max-width: 600px) {
-  .source-card {
-    grid-template-columns: 20px minmax(0, 1fr);
-    grid-template-areas: "index details" ". actions";
-    row-gap: 8px;
-  }
-  .source-title { gap: 6px; }
-  .source-version { max-width: 7ch; }
-  .source-capabilities {
-    gap: 4px;
-    margin-top: 8px;
-  }
-  .source-capabilities > span { padding: 3px 5px; }
-  .source-actions { max-width: none; }
-  .source-actions > .el-button {
-    margin: 0;
-    min-height: 32px;
-    padding-inline: 6px;
-  }
+  .source-card { gap: 6px; }
+  .source-index { gap: 2px; }
+  .source-title { gap: 4px; }
+  .source-version,
+  .source-title .enabled-badge,
+  .source-title .disabled-badge { display: none; }
+  .source-actions .el-button { padding-inline: 6px; }
   .source-manager .section-heading > div:not(.source-upload) {
     flex: 1;
     min-width: 0;

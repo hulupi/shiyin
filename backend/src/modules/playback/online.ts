@@ -127,7 +127,15 @@ onlineRouter.post('/sources/import', async (req, res) => {
 onlineRouter.patch('/sources/:id',async(req,res)=>{
   const entry=sources.find(item=>item.id===req.params.id);if(!entry)return res.status(404).json({error:'音源不存在'});
   if(typeof req.body.enabled==='boolean'){entry.enabled=req.body.enabled;if(!entry.enabled)cancelSource(entry.id);else scheduler.reset(entry.id);}
-  if(['up','down'].includes(req.body.move)) {
+  if(typeof req.body.moveTo==='string') {
+    const ordered=[...sources].sort((a,b)=>a.priority-b.priority);
+    const target=ordered.findIndex(item=>item.id===req.body.moveTo);
+    if(target>=0){
+      ordered.splice(ordered.indexOf(entry),1);
+      ordered.splice(target,0,entry);
+      ordered.forEach((item,index)=>item.priority=index);
+    }
+  } else if(['up','down'].includes(req.body.move)) {
     const ordered=[...sources].sort((a,b)=>a.priority-b.priority),index=ordered.indexOf(entry),target=index+(req.body.move==='up'?-1:1);
     if(target>=0&&target<ordered.length){[ordered[index],ordered[target]]=[ordered[target],ordered[index]];ordered.forEach((item,index)=>item.priority=index);}
   }

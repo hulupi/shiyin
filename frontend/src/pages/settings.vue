@@ -232,47 +232,47 @@ const musicDirectoryPlaceholder = chooseDirectory
       </header>
       <div ref="detail" class="settings-detail" tabindex="0" role="region" aria-label="当前设置">
         <section v-show="activeSection === 'appearance'" class="settings-panel">
-          <div class="section-heading">
-            <h2>主题</h2>
+          <div class="setting-row">
+            <div>
+              <strong>主题</strong>
+            </div>
+            <el-segmented
+              v-model="theme"
+              class="music-segmented"
+              :options="[{ value: 'light', label: '白天模式' }, { value: 'dark', label: '黑夜模式' }]"
+              aria-label="主题"
+            />
           </div>
-          <el-segmented
-            v-model="theme"
-            class="music-segmented"
-            :options="[{ value: 'light', label: '白天模式' }, { value: 'dark', label: '黑夜模式' }]"
-            aria-label="主题"
-          />
         </section>
         <section v-show="activeSection === 'directories'" class="settings-panel">
-          <div class="section-heading">
-            <div>
-              <h2>存储目录</h2>
-              <p>自动扫描子目录中的歌曲与同名 LRC 歌词，原文件保持不变。</p>
-            </div>
-          </div>
           <el-form
             class="directory-form"
             label-position="top"
             :disabled="busy || library.scan.running"
             @submit.prevent="saveDirectory"
           >
-            <el-form-item label="音乐库路径">
-              <el-input
-                v-model="directory"
-                :placeholder="musicDirectoryPlaceholder"
-                :readonly="!!chooseDirectory"
-                :clearable="!chooseDirectory"
-              >
-                <template v-if="chooseDirectory" #append>
-                  <el-button :disabled="choosingDirectory" @click="pickDirectory('music')">选择文件夹</el-button>
-                </template>
-              </el-input>
-            </el-form-item>
-            <el-button
-              :disabled="!directory.trim() || directory.trim() === savedDirectory?.path"
-              :loading="busy"
-              native-type="submit"
-              type="primary"
-            >保存并扫描</el-button>
+            <div class="setting-row">
+              <label for="music-directory">音乐库路径</label>
+              <div class="directory-controls">
+                <el-input
+                  id="music-directory"
+                  v-model="directory"
+                  :placeholder="musicDirectoryPlaceholder"
+                  :readonly="!!chooseDirectory"
+                  :clearable="!chooseDirectory"
+                >
+                  <template v-if="chooseDirectory" #append>
+                    <el-button :disabled="choosingDirectory" @click="pickDirectory('music')">选择文件夹</el-button>
+                  </template>
+                </el-input>
+                <el-button
+                  :disabled="!directory.trim() || directory.trim() === savedDirectory?.path"
+                  :loading="busy"
+                  native-type="submit"
+                  type="primary"
+                >保存并扫描</el-button>
+              </div>
+            </div>
           </el-form>
           <div
             v-for="item in library.directories"
@@ -318,120 +318,122 @@ const musicDirectoryPlaceholder = chooseDirectory
             {{ error }}
           </p>
         </section>
-        <section v-show="activeSection === 'quality'" class="settings-panel quality-panel">
-          <div class="section-heading">
+        <section v-show="activeSection === 'quality'" class="settings-panel">
+          <div class="setting-row">
             <div>
-              <h2>在线播放音质</h2>
-              <p>{{ singleSourceFallback ? "在第一个兼容音源内降低音质。" : "同音质按顺序尝试多个音源，再降低音质。" }}</p>
+              <strong>在线播放音质</strong>
             </div>
+            <el-select
+              v-model="preferredQuality"
+              aria-label="默认在线音质"
+              @change="saveQuality"
+            >
+              <el-option value="128k" label="128K" />
+              <el-option value="320k" label="320K" />
+              <el-option value="flac" label="FLAC" />
+              <el-option value="flac24bit" label="Hi-Res" />
+            </el-select>
           </div>
-          <el-select
-            v-model="preferredQuality"
-            aria-label="默认在线音质"
-            @change="saveQuality"
-            ><el-option value="128k" label="128K" /><el-option
-              value="320k"
-              label="320K" /><el-option value="flac" label="FLAC" /><el-option
-              value="flac24bit"
-              label="Hi-Res"
-          /></el-select>
-          <el-switch
-            :model-value="singleSourceFallback"
-            aria-label="单音源降级"
-            active-text="单音源降级"
-            @change="saveSourceFallback"
-          />
+          <div class="setting-row">
+            <div>
+              <strong>单音源降级</strong>
+              <p>开启后，只在优先级最高的兼容音源内降低音质。</p>
+            </div>
+            <el-switch
+              :model-value="singleSourceFallback"
+              aria-label="单音源降级"
+              @change="saveSourceFallback"
+            />
+          </div>
         </section>
         <section v-show="activeSection === 'downloads'" class="settings-panel">
-          <div class="section-heading">
-            <div>
-              <h2>下载设置</h2>
-              <p>下载时优先尝试所选音质，失败后自动换源或降级。</p>
-            </div>
-          </div>
           <el-form
             v-if="downloadSettings"
             class="download-settings-form"
             label-position="top"
             @submit.prevent="saveDownloadSetting('directory')"
           >
-            <el-form-item label="下载保存目录">
-              <el-input
-                v-model="downloadSettings.directory"
-                placeholder="留空时使用音乐库目录"
-                @change="saveDownloadSetting('directory')"
-                :readonly="!!chooseDirectory"
-                :clearable="!chooseDirectory"
-              >
-                <template v-if="chooseDirectory" #append>
-                  <el-button :disabled="choosingDirectory" @click="pickDirectory('download')">选择文件夹</el-button>
-                </template>
-              </el-input>
-              <el-button
-                v-if="chooseDirectory && downloadSettings.directory"
-                :disabled="choosingDirectory"
-                text
-                @click="updateDownloadDirectory('')"
-              >恢复默认</el-button>
-            </el-form-item>
-            <el-form-item label="下载音质">
-              <el-select v-model="downloadSettings.quality" @change="saveDownloadSetting('quality')">
+            <div class="setting-row">
+              <label for="download-directory">下载保存目录</label>
+              <div class="directory-controls">
+                <el-input
+                  id="download-directory"
+                  v-model="downloadSettings.directory"
+                  placeholder="留空时使用音乐库目录"
+                  @change="saveDownloadSetting('directory')"
+                  :readonly="!!chooseDirectory"
+                  :clearable="!chooseDirectory"
+                >
+                  <template v-if="chooseDirectory" #append>
+                    <el-button :disabled="choosingDirectory" @click="pickDirectory('download')">选择文件夹</el-button>
+                  </template>
+                </el-input>
+                <el-button
+                  v-if="chooseDirectory && downloadSettings.directory"
+                  :disabled="choosingDirectory"
+                  text
+                  @click="updateDownloadDirectory('')"
+                >恢复默认</el-button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <strong>下载音质</strong>
+              <el-select v-model="downloadSettings.quality" aria-label="下载音质" @change="saveDownloadSetting('quality')">
                 <el-option value="flac24bit" label="Hi-Res" />
                 <el-option value="flac" label="FLAC" />
                 <el-option value="320k" label="320K" />
                 <el-option value="128k" label="128K" />
               </el-select>
-            </el-form-item>
-            <el-form-item label="下载文件命名">
-              <el-select v-model="downloadSettings.filenameFormat" @change="saveDownloadSetting('filenameFormat')">
+            </div>
+            <div class="setting-row">
+              <strong>下载文件命名</strong>
+              <el-select v-model="downloadSettings.filenameFormat" aria-label="下载文件命名" @change="saveDownloadSetting('filenameFormat')">
                 <el-option value="artist-title" label="歌手 - 歌名" />
                 <el-option value="title-artist" label="歌名 - 歌手" />
               </el-select>
-            </el-form-item>
-            <div class="download-options">
-              <div class="setting-row">
-                <div>
-                  <strong>保存 LRC 歌词</strong>
-                  <p>歌词未写入音频时，保存同名 LRC 文件。</p>
-                </div>
-                <el-switch v-model="downloadSettings.saveLyrics" @change="saveDownloadSetting('saveLyrics')" aria-label="未内嵌时保存 LRC 歌词" />
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>保存 LRC 歌词</strong>
+                <p>歌词未写入音频时，保存同名 LRC 文件。</p>
               </div>
-              <div class="setting-row">
-                <div>
-                  <strong>内嵌歌词和封面</strong>
-                  <p>将歌词和封面写入 MP3 或 FLAC 文件。</p>
-                </div>
-                <el-switch v-model="downloadSettings.embedMetadata" @change="saveDownloadSetting('embedMetadata')" aria-label="内嵌歌词和封面" />
+              <el-switch v-model="downloadSettings.saveLyrics" @change="saveDownloadSetting('saveLyrics')" aria-label="未内嵌时保存 LRC 歌词" />
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>内嵌歌词和封面</strong>
+                <p>将歌词和封面写入 MP3 或 FLAC 文件。</p>
               </div>
-              <div class="setting-row">
-                <div>
-                  <strong>收藏时自动下载</strong>
-                  <p>使用已保存的目录和音质，跳过本地已有的歌曲。</p>
-                </div>
-                <el-switch v-model="downloadSettings.autoDownloadFavorites" @change="saveDownloadSetting('autoDownloadFavorites')" aria-label="收藏时自动下载" />
+              <el-switch v-model="downloadSettings.embedMetadata" @change="saveDownloadSetting('embedMetadata')" aria-label="内嵌歌词和封面" />
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>收藏时自动下载</strong>
+                <p>使用已保存的目录和音质，跳过本地已有的歌曲。</p>
               </div>
-              <div class="setting-row">
-                <div>
-                  <strong>完播下载</strong>
-                  <p>在线歌曲实际播放达到设定比例后自动下载，拖动进度条跳过的部分不计入。</p>
-                </div>
-                <el-switch v-model="downloadSettings.autoDownloadPlayback" @change="saveDownloadSetting('autoDownloadPlayback')" aria-label="完播下载" />
+              <el-switch v-model="downloadSettings.autoDownloadFavorites" @change="saveDownloadSetting('autoDownloadFavorites')" aria-label="收藏时自动下载" />
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>完播下载</strong>
+                <p>在线歌曲实际播放达到设定比例后自动下载，拖动进度条跳过的部分不计入。</p>
               </div>
-              <div v-if="downloadSettings.autoDownloadPlayback" class="setting-row">
-                <div>
-                  <strong>播放比例</strong>
-                  <p>设为 100% 时，需要播放完整首歌曲才会下载。</p>
-                </div>
-                <el-input-number
-                  v-model="downloadSettings.playbackDownloadPercent"
-                  :min="1"
-                  :max="100"
-                  :precision="0"
-                  :value-on-clear="90"
-                  aria-label="触发完播下载的播放比例（百分比）"
-                  @change="saveDownloadSetting('playbackDownloadPercent')"
-                />
+              <el-switch v-model="downloadSettings.autoDownloadPlayback" @change="saveDownloadSetting('autoDownloadPlayback')" aria-label="完播下载" />
+            </div>
+            <div v-if="downloadSettings.autoDownloadPlayback" class="setting-row">
+              <div>
+                <strong>播放比例</strong>
+                <p>设为 100% 时，需要播放完整首歌曲才会下载。</p>
               </div>
+              <el-input-number
+                v-model="downloadSettings.playbackDownloadPercent"
+                :min="1"
+                :max="100"
+                :precision="0"
+                :value-on-clear="90"
+                aria-label="触发完播下载的播放比例（百分比）"
+                @change="saveDownloadSetting('playbackDownloadPercent')"
+              />
             </div>
           </el-form>
         </section>
@@ -672,14 +674,6 @@ const musicDirectoryPlaceholder = chooseDirectory
   margin-bottom: 12px;
 }
 
-.directory-form :deep(.el-form-item) {
-  margin-bottom: 8px;
-}
-
-.directory-form :deep(.el-form-item__label) {
-  margin-bottom: 4px;
-}
-
 .directory-row {
   display: flex;
   gap: 14px;
@@ -797,14 +791,22 @@ const musicDirectoryPlaceholder = chooseDirectory
   background: var(--day-surface-soft, #26332b);
   color: var(--day-text, #dcebe1);
 }
-.settings-panel > :deep(.el-select) {
-  width: min(100%, 300px);
+.settings-detail :deep(.el-input__wrapper),
+.settings-detail :deep(.el-select__wrapper),
+.settings-detail :deep(.el-button:not(.el-button--small, .is-text, .is-link, .icon-button)) {
+  min-height: 32px;
 }
-.quality-panel > :deep(.el-select) { width: 116px; flex: 0 0 auto; }
-.download-settings-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(112px, 160px); gap: 8px 12px; }
-.download-settings-form :deep(.el-form-item) { margin-bottom: 0; }
-.download-settings-form :deep(.el-form-item__label) { margin-bottom: 4px; }
-.download-options { grid-column: 1 / -1; }
+.settings-detail :deep(.el-input-group__append) { padding-inline: 10px; }
+.directory-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: min(70%, 560px);
+  min-width: 0;
+}
+.directory-controls > :deep(.el-input) { flex: 1 1 200px; min-width: 0; }
 .setting-row {
   display: flex;
   justify-content: space-between;
@@ -819,9 +821,12 @@ const musicDirectoryPlaceholder = chooseDirectory
   color: var(--muted);
   font-size: 12px;
 }
-.setting-row :deep(.el-switch) { flex-shrink: 0; }
-@media (max-width: 460px) {
-  .download-settings-form { grid-template-columns: minmax(0, 1fr); }
-
+.setting-row:first-child {
+  border-top: 0;
+  padding-top: 0;
 }
+.setting-row > :deep(.el-switch),
+.setting-row > :deep(.el-segmented) { flex-shrink: 0; }
+.setting-row > :deep(.el-select) { width: 120px; flex: 0 0 120px; }
+.setting-row > :deep(.el-input-number) { width: 112px; flex: 0 0 112px; }
 </style>

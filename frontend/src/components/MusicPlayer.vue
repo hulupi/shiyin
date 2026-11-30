@@ -189,9 +189,14 @@ function prefetchOrder(after: Track) {
 
 async function syncServiceQueue() {
   if (!isAndroidOnline || !nativeId) return;
-  const { getOnlineTrack } = await import('../../../backend/src/modules/catalog/service');
-  const tracks = queue.value.filter(track => track.online && track.available).map(track => getOnlineTrack(track.id));
-  await androidPlayback.configureQueue({ tracks, sources: readAndroidStorage<unknown[]>('sources', []), quality: preferredQuality.value, mode: playbackMode.value, singleSource: singleSourceFallback.value, nextId: nextQueuedId });
+  const owner = nativeId;
+  const { findOnlineTrack } = await import('../../../backend/src/modules/catalog/service');
+  if (nativeId !== owner) return;
+  const tracks = queue.value.flatMap(track => {
+    const online = track.online && track.available ? findOnlineTrack(track.id) : undefined;
+    return online ? [online] : [];
+  });
+  await androidPlayback.configureQueue({ currentId: owner, tracks, sources: readAndroidStorage<unknown[]>('sources', []), quality: preferredQuality.value, mode: playbackMode.value, singleSource: singleSourceFallback.value, nextId: nextQueuedId });
 }
 async function prepareNext() {
   if (isAndroidOnline) return;
@@ -810,10 +815,6 @@ function next(delta = 1, ended = false, skipCurrent = false) {
     seek(0);
     if (isAndroidOnline) runNative("play");
     else if (audio.value) void mediaControl.play(audio.value).catch(message);
-    return;
-  }
-  if (isAndroidOnline && !ended && delta === 1 && nativeId) {
-    runNative("next");
     return;
   }
   const track = (delta === 1 ? preparedTracks[0]?.track : undefined) ?? pickNext(delta, ended, skipCurrent);

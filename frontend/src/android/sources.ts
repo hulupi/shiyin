@@ -128,7 +128,7 @@ export async function importSource(script: string | undefined, url: string | und
   return publicSource(entry);
 }
 
-export async function editSource(id: string, method: string, body: { enabled?: boolean; move?: string }, checking: boolean, signal?: AbortSignal) {
+export async function editSource(id: string, method: string, body: { enabled?: boolean; move?: string; moveTo?: string }, checking: boolean, signal?: AbortSignal) {
   const entry = sourceRecords.find(source => source.id === id);
   if (!entry) throw new Error('音源不存在');
   if (checking) {
@@ -147,7 +147,15 @@ export async function editSource(id: string, method: string, body: { enabled?: b
     const index = edited.indexOf(entry);
     const target = index + (body.move === 'up' ? -1 : body.move === 'down' ? 1 : 0);
     edited[index] = { ...entry, enabled: body.enabled ?? entry.enabled };
-    if (target >= 0 && target < edited.length) [edited[index], edited[target]] = [edited[target], edited[index]];
+    if (typeof body.moveTo === 'string') {
+      const destination = edited.findIndex(source => source.id === body.moveTo);
+      if (destination >= 0) {
+        const [moved] = edited.splice(index, 1);
+        edited.splice(destination, 0, moved);
+      }
+    } else if (target >= 0 && target < edited.length) {
+      [edited[index], edited[target]] = [edited[target], edited[index]];
+    }
   }
   save(edited.map((source, priority) => ({ ...source, priority })));
   return method === 'DELETE' ? { ok: true } : publicSource(sourceRecords.find(source => source.id === id)!);
