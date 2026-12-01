@@ -44,6 +44,9 @@ public final class ShiyinSystemBars extends Plugin {
                 ? Color.parseColor(drawer) : null;
             status = Color.parseColor(statusColor);
             navigation = Color.parseColor(navigationColor);
+            if (!hasAppearance && getActivity() instanceof MainActivity activity) {
+                activity.syncPlayerInsets();
+            }
             boolean newDarkIcons = Boolean.TRUE.equals(call.getBoolean("darkIcons", false));
             if (!hasAppearance || darkIcons != newDarkIcons) {
                 darkIcons = newDarkIcons;

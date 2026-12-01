@@ -18,6 +18,7 @@ function readTheme(): Theme {
 }
 
 export const theme = ref<Theme>(readTheme());
+export const playerBarColors = ref<{ status: string; navigation: string }>();
 export const mobileMenuOpen = ref(false);
 export const mobileMenuCoverage = ref<{ width: number; fullWidth: number } | null>(null);
 
@@ -41,7 +42,7 @@ watch(theme, (value) => {
 }, { immediate: true, flush: "sync" });
 
 if (isAndroidOnline) {
-  watch([theme, mobileMenuCoverage], ([value, coverage]) => {
+  watch([theme, mobileMenuCoverage, playerBarColors], ([value, coverage, playerColors]) => {
     const light = value === "light";
     const header = light ? "#ffffff" : "#101713";
     const player = light ? "#eff5ef" : "#161e19";
@@ -55,7 +56,7 @@ if (isAndroidOnline) {
     const status = /^#[0-9a-f]{6}$/i.test(page) ? page : (light ? "#f3f6f2" : "#212924");
     const width = coverage?.width ?? 0;
     const progress = coverage ? width / coverage.fullWidth : 0;
-    void systemBars.setAppearance({
+    void systemBars.setAppearance(playerColors ? { ...playerColors, darkIcons: false } : {
       status: progress ? dimSystemBar(status, progress) : status,
       navigation: progress ? dimSystemBar(player, progress) : player,
       darkIcons: light,

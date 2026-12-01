@@ -31,6 +31,17 @@ export async function requestPublic(url: string, options: {
   return { statusCode: response.statusCode, headers: response.headers, text, body };
 }
 
+export async function loadArtworkForSampling(url: string) {
+  const response = await bridge.request({
+    url, method: "GET", headers: {}, limit: 2 * 1024 * 1024, timeout: 5000,
+  });
+  if (response.statusCode !== 200) return "";
+  const contentType = Object.entries(response.headers)
+    .find(([name]) => name.toLowerCase() === "content-type")?.[1].split(";")[0].trim();
+  if (!contentType || !/^image\/(jpeg|png|webp|gif|avif|bmp)$/i.test(contentType)) return "";
+  return `data:${contentType};base64,${response.data}`;
+}
+
 export async function prepareAudio(url: string) {
   return (await bridge.audio({ url })).path;
 }

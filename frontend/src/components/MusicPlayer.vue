@@ -1,17 +1,18 @@
 <script setup lang="ts">
+import "../styles/mobile-bottom-sheet.scss";
 import { preferredVariant, trackCover, variantQualityName } from "../services/music";
 import { read as readAndroidStorage, write as writeAndroidStorage } from "../android/storage";
+import { loadArtworkForSampling } from "../android/network";
 import { cachedKuwoArtwork } from "../android/artwork";
 import { useTrackArtwork } from "../stores/useTrackArtwork";
 import { androidPlayback, type AndroidPlaybackItem, type AndroidPlaybackState } from "../android/playback";
+import { playerBarColors } from "../stores/theme";
 import { isAndroidOnline } from "../services/platform";
 import { appUrl } from "../services/urls";
 import { computed, ref, watch, nextTick, onMounted, onUnmounted } from "vue";
 import type { Track } from "../../../backend/src/contracts";
 import AppIcon from "./AppIcon.vue";
 import TrackCover from "./TrackCover.vue";
-import ListPagination from "./ListPagination.vue";
-import { usePagination } from "../stores/usePagination";
 import { useAudioSpectrum } from "../stores/useAudioSpectrum";
 import { createPlaybackControl, playbackLoadingId } from "../stores/playbackControl";
 import { connectSystemMediaSession } from "../stores/systemMediaSession";
@@ -55,9 +56,18 @@ const current = ref<Track | null>(null),
   showLyrics = ref(false),
   showQueue = ref(false),
   lyricText = ref("");
+const queueBottomSheet = ref(false);
+function toggleQueue() {
+  if (!showQueue.value) {
+    queueBottomSheet.value = isAndroidOnline || window.matchMedia("(max-width: 700px)").matches;
+  }
+  showQueue.value = !showQueue.value;
+}
+
 const { spectrumCanvas, lyricSpectrumCanvas, prepareSpectrum } =
   useAudioSpectrum(audio, playing);
 let lyricRequest = 0;
+const fetchingLyrics = ref(false);
 const playbackUrl = ref(""),
   playbackSource = ref("本地"),
   playbackQuality = ref(""),
@@ -105,20 +115,334 @@ let failedSources: string[] = [];
 let refreshedSource = false;
 let nextQueuedId: string | undefined;
 
-const {
-  currentPage: queuePage,
-  pageSize: queueSize,
-  total: queueTotal,
-  pagedItems: pagedQueue,
-  resize: resizeQueue,
-} = usePagination(queue);
+const queueBatchSize = 30;
+const visibleQueueCount = ref(queueBatchSize);
+const queueEnd = ref<HTMLElement>();
+const visibleQueue = computed(() => queue.value.slice(0, visibleQueueCount.value));
+watch([queueEnd, showQueue, visibleQueueCount], ([end, open], _, onCleanup) => {
+  if (!end || !open) return;
+  const observer = new IntersectionObserver(([entry]) => {
+    if (entry?.isIntersecting) visibleQueueCount.value += queueBatchSize;
+  }, {
+    root: end.closest(".el-drawer__body"),
+    rootMargin: "0px 0px 120px 0px",
+  });
+  observer.observe(end);
+  onCleanup(() => observer.disconnect());
+}, { flush: "post" });
+
 const playbackMode = ref("列表循环");
 let nativeId = "";
+let nativeQueueOwner = "";
 let nativeFinished = "";
 let prefetchController: AbortController | undefined;
 const preparedTracks: { item: AndroidPlaybackItem; track: Track; result: OnlinePlayback }[] = [];
 let clearingUpcoming = false;
 const { artwork, artworkError } = useTrackArtwork(() => current.value);
+
+const mobileNowPlaying = ref(false);
+const mobilePlayerPresented = ref(false);
+const fullLyricView = ref(false);
+const coverColors = ref<{ status: string; navigation: string }>();
+const defaultCoverColors = { status: "#25312f", navigation: "#344640" };
+const nowPlayingColors = computed(() => coverColors.value ?? defaultCoverColors);
+
+watch(showLyrics, open => {
+  if (!open) return;
+  mobileNowPlaying.value = isAndroidOnline || window.matchMedia("(max-width: 700px)").matches;
+  fullLyricView.value = false;
+  mobilePlayerPresented.value = mobileNowPlaying.value;
+}, { flush: "sync" });
+
+type CoverColors = typeof defaultCoverColors;
+const sampledCovers = new Map<string, {
+  result: Promise<CoverColors | undefined>;
+  colors?: CoverColors;
+}>();
+
+function sampleCover(url: string) {
+  const existing = sampledCovers.get(url);
+  if (existing) return existing.result;
+  const result = new Promise<CoverColors | undefined>(resolve => readCoverColors(url, resolve));
+  const entry: { result: typeof result; colors?: CoverColors } = { result };
+  sampledCovers.set(url, entry);
+  void result.then(colors => { entry.colors = colors; });
+  if (sampledCovers.size > 32) {
+    const oldest = sampledCovers.keys().next().value;
+    if (oldest) sampledCovers.delete(oldest);
+  }
+  return result;
+}
+
+function readCoverColors(url: string, done: (colors?: CoverColors) => void) {
+  const image = new Image();
+  image.crossOrigin = "anonymous";
+  image.onload = () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 24;
+    const context = canvas.getContext("2d");
+    if (!context) { done(); return; }
+    context.drawImage(image, 0, 0, 24, 24);
+    const dominantColor = (y: number, height: number) => {
+      const data = context.getImageData(0, y, 24, height).data;
+      const buckets = new Map<number, { weight: number; sum: number[] }>();
+      for (let i = 0; i < data.length; i += 4) {
+        const channels = [data[i], data[i + 1], data[i + 2]];
+        const max = Math.max(...channels);
+        const min = Math.min(...channels);
+        if (data[i + 3] < 128 || max < 24) continue;
+        const chroma = max - min;
+        const weight = chroma < 20 && max > 210 ? 0.22 : 1 + chroma / 20;
+        const key = channels.reduce((id, channel) => id * 8 + (channel >> 5), 0);
+        const bucket = buckets.get(key) ?? { weight: 0, sum: [0, 0, 0] };
+        channels.forEach((value, channel) => { bucket.sum[channel] += value * weight; });
+        bucket.weight += weight;
+        buckets.set(key, bucket);
+      }
+      const dominant = [...buckets.values()].sort((a, b) => b.weight - a.weight)[0];
+      return dominant?.sum.map(value => value / dominant.weight);
+    };
+    const main = dominantColor(0, 24) ?? [112, 112, 112];
+    const tone = (region: number[] | undefined, brightness: number) => {
+      const base = main.map((value, channel) => value * 0.7 + (region?.[channel] ?? value) * 0.3);
+      const peak = Math.max(...base, 64);
+      const luminance = base[0] * 0.21 + base[1] * 0.72 + base[2] * 0.07;
+      return "#" + base.map(value => Math.round(
+        24 + (value * 0.78 + luminance * 0.22) * brightness / peak,
+      ).toString(16).padStart(2, "0")).join("");
+    };
+    done({
+      status: tone(dominantColor(0, 12), 124),
+      navigation: tone(dominantColor(12, 12), 166),
+    });
+  };
+  image.onerror = () => {
+    image.onerror = () => done();
+    if (!isAndroidOnline || !url.startsWith("https://")) { done(); return; }
+    void loadArtworkForSampling(url).then(data => {
+      if (data) image.src = data;
+      else done();
+    }).catch(() => done());
+  };
+  image.src = url;
+}
+
+watch([showLyrics, mobileNowPlaying, artwork], ([open, mobile, url], _, onCleanup) => {
+  if (!open || !mobile) return;
+  coverColors.value = sampledCovers.get(url)?.colors;
+  if (!url) return;
+  let cancelled = false;
+  onCleanup(() => { cancelled = true; });
+  void sampleCover(url).then(colors => {
+    if (!cancelled) coverColors.value = colors;
+  });
+});
+
+watch([mobilePlayerPresented, nowPlayingColors], ([presented, colors]) => {
+  if (isAndroidOnline) playerBarColors.value = presented ? colors : undefined;
+});
+
+function finishClosingPlayer() {
+  mobilePlayerPresented.value = false;
+}
+onUnmounted(() => { if (isAndroidOnline) playerBarColors.value = undefined; });
+
+function openFullLyrics() {
+  fullLyricView.value = true;
+  followCurrentLyric();
+}
+
+function dismissLyrics() {
+  if (mobileNowPlaying.value && fullLyricView.value) fullLyricView.value = false;
+  else showLyrics.value = false;
+}
+
+const previewTrack = ref<Track>();
+const previewArtwork = computed(() => previewTrack.value
+  ? cachedKuwoArtwork(previewTrack.value.id) || trackCover(previewTrack.value)
+  : "");
+const previewColors = ref<CoverColors>();
+watch(previewArtwork, (url, _, onCleanup) => {
+  previewColors.value = sampledCovers.get(url)?.colors;
+  if (!url) return;
+  let cancelled = false;
+  onCleanup(() => { cancelled = true; });
+  void sampleCover(url).then(colors => {
+    if (!cancelled) previewColors.value = colors;
+  });
+});
+
+watch([showLyrics, mobileNowPlaying, current, playbackMode], ([open, mobile]) => {
+  if (!open || !mobile || playbackMode.value === "随机播放") return;
+  for (const direction of [-1, 1]) {
+    const track = pickNext(direction, false, true);
+    const url = track && (cachedKuwoArtwork(track.id) || trackCover(track));
+    if (url) void sampleCover(url);
+  }
+});
+const swipeCard = ref<HTMLElement>();
+const swipeBackground = ref<HTMLElement>();
+const swipePreview = ref<HTMLElement>();
+const swipeSettling = ref(false);
+let swipeDistance = 0;
+let swipeHeight = 0;
+let swipeDirection = 0;
+let swipeFrame = 0;
+let coverSwipe: {
+  x: number;
+  y: number;
+  trackId?: string;
+  axis?: "horizontal" | "vertical";
+  samples: { y: number; time: number }[];
+} | undefined;
+let swipeAnimations: Animation[] = [];
+
+function drawCoverSwipe() {
+  const transform = `translate3d(0, ${swipeDistance}px, 0)`;
+  if (swipeCard.value) swipeCard.value.style.transform = transform;
+  if (swipeBackground.value) swipeBackground.value.style.transform = transform;
+  if (swipePreview.value) {
+    swipePreview.value.style.transform = `translate3d(0, ${swipeDistance + swipeDirection * swipeHeight}px, 0)`;
+  }
+}
+
+function scheduleSwipeFrame() {
+  if (swipeFrame) return;
+  swipeFrame = window.requestAnimationFrame(() => {
+    swipeFrame = 0;
+    drawCoverSwipe();
+  });
+}
+
+function resetCoverSwipe() {
+  for (const animation of swipeAnimations) animation.cancel();
+  swipeAnimations = [];
+  window.cancelAnimationFrame(swipeFrame);
+  swipeFrame = 0;
+  swipeDistance = 0;
+  swipeDirection = 0;
+  swipeCard.value?.style.removeProperty("transform");
+  swipeBackground.value?.style.removeProperty("transform");
+  coverSwipe = undefined;
+  previewTrack.value = undefined;
+  swipeSettling.value = false;
+}
+
+function startCoverSwipe(event: TouchEvent) {
+  if (!mobileNowPlaying.value || fullLyricView.value || swipeSettling.value || event.touches.length !== 1) return;
+  if ((event.target as HTMLElement).closest(".lyric-transport, .lyric-timeline, .close-lyrics")) return;
+  const touch = event.touches[0];
+  coverSwipe = {
+    x: touch.clientX,
+    y: touch.clientY,
+    trackId: current.value?.id,
+    samples: [{ y: touch.clientY, time: event.timeStamp }],
+  };
+  swipeHeight = (event.currentTarget as HTMLElement).clientHeight;
+}
+
+function moveCoverSwipe(event: TouchEvent) {
+  if (!coverSwipe || event.touches.length !== 1) return;
+  const touch = event.touches[0];
+  const dx = touch.clientX - coverSwipe.x;
+  const dy = touch.clientY - coverSwipe.y;
+  if (!coverSwipe.axis) {
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
+    if (Math.abs(dy) > Math.abs(dx) * 1.35) coverSwipe.axis = "vertical";
+    else if (Math.abs(dx) > Math.abs(dy) * 1.35) coverSwipe.axis = "horizontal";
+    else return;
+  }
+  if (coverSwipe.axis !== "vertical") return;
+  const samples = coverSwipe.samples;
+  samples.push({ y: touch.clientY, time: event.timeStamp });
+  while (samples.length > 2 && event.timeStamp - samples[1].time >= 110) samples.shift();
+
+  const direction = dy < 0 ? 1 : -1;
+  if (swipeDirection !== direction) {
+    swipeDirection = direction;
+    const candidate = pickNext(direction, false, true);
+    previewTrack.value = candidate?.id === current.value?.id ? undefined : candidate;
+  }
+  const distance = previewTrack.value ? dy : dy * 0.18;
+  swipeDistance = Math.max(-swipeHeight, Math.min(swipeHeight, distance));
+  scheduleSwipeFrame();
+}
+
+async function settleCoverSwipe(commit: boolean) {
+  const trackId = coverSwipe?.trackId;
+  const target = commit ? previewTrack.value : undefined;
+  const direction = swipeDirection;
+  coverSwipe = undefined;
+  if (!swipeDistance) { resetCoverSwipe(); return; }
+
+  swipeSettling.value = true;
+  window.cancelAnimationFrame(swipeFrame);
+  swipeFrame = 0;
+  await nextTick();
+  if (!swipeSettling.value) return;
+  drawCoverSwipe();
+
+  if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const destination = target ? -direction * swipeHeight : 0;
+    const options: KeyframeAnimationOptions = {
+      duration: 180, easing: "cubic-bezier(0.2, 0.7, 0.3, 1)", fill: "forwards",
+    };
+    const animations = [swipeCard.value, swipeBackground.value, swipePreview.value].flatMap(node => {
+      if (!node) return [];
+      const offset = node === swipePreview.value ? direction * swipeHeight : 0;
+      return [node.animate([
+        { transform: `translate3d(0, ${swipeDistance + offset}px, 0)` },
+        { transform: `translate3d(0, ${destination + offset}px, 0)` },
+      ], options)];
+    });
+    swipeAnimations = animations;
+    try { await Promise.all(animations.map(animation => animation.finished)); }
+    catch { return; }
+    if (target) {
+      // Let the compositor present the preview at its final position before replacing it.
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    }
+    if (swipeAnimations !== animations) return;
+  }
+
+  if (target && showLyrics.value && !fullLyricView.value && trackId === current.value?.id) {
+    if (direction === 1 && target.id === nextQueuedId) nextQueuedId = undefined;
+    const incomingColors = previewColors.value;
+    void play(target, false);
+    // Keep the preview in place until the new song and its palette are ready to show.
+    await nextTick();
+    if (!swipeSettling.value) return;
+    if (incomingColors && current.value?.id === target.id) {
+      coverColors.value = incomingColors;
+      await nextTick();
+    }
+    // Resolve the new colors with transitions disabled before removing the preview.
+    if (swipeBackground.value) getComputedStyle(swipeBackground.value).backgroundImage;
+  }
+  if (swipeSettling.value) resetCoverSwipe();
+}
+
+function endCoverSwipe(event: TouchEvent) {
+  if (!coverSwipe || event.touches.length) return;
+  const distance = Math.abs(swipeDistance);
+  if (distance > 8) event.preventDefault();
+  const first = coverSwipe.samples[0];
+  const last = coverSwipe.samples.at(-1)!;
+  const elapsed = event.timeStamp - first.time;
+  const velocity = elapsed > 0 ? (last.y - first.y) / elapsed : 0;
+  const flick = coverSwipe.axis === "vertical" && distance >= 32
+    && event.timeStamp - last.time < 90 && velocity * Math.sign(swipeDistance) >= 0.45;
+  settleCoverSwipe(distance >= Math.min(48, swipeHeight * 0.12) || flick);
+}
+
+function cancelCoverSwipe() {
+  if (coverSwipe) settleCoverSwipe(false);
+}
+
+watch([showLyrics, fullLyricView], ([open, lyrics]) => {
+  if (!open || lyrics) resetCoverSwipe();
+});
+onUnmounted(resetCoverSwipe);
 
 interface OnlinePlayback {
   audioUrl: string;
@@ -150,9 +474,12 @@ function requestOnlinePlayback(track: Track, signal: AbortSignal, exclude: strin
 }
 
 function updateLyrics(url: string, request: number, signal?: AbortSignal) {
+  fetchingLyrics.value = true;
   void api(url, { signal }).then(result => {
     if (request === lyricRequest) lyricText.value = result.text;
-  }).catch(() => {});
+  }).catch(() => {}).finally(() => {
+    if (request === lyricRequest) fetchingLyrics.value = false;
+  });
 }
 
 function runNative(action: Parameters<typeof androidPlayback.control>[0]["action"], value?: number, enabled?: boolean) {
@@ -260,15 +587,19 @@ async function refreshUpcoming() {
 function applyNativeState(state: AndroidPlaybackState) {
   if (!state.id || !nativeId) return;
   if (state.serviceQueue && state.id !== nativeId) {
+    if (!state.queueOwner || (state.queueOwner !== nativeId && state.queueOwner !== nativeQueueOwner)) return;
     const track = queue.value.find(track => track.id === state.trackId);
     if (!track) return;
     if (track.id === nextQueuedId) nextQueuedId = undefined;
+    nativeQueueOwner = state.queueOwner;
     nativeId = state.id;
     playing.value = false;
     current.value = track;
     progress.value = state.position;
     duration.value = state.duration || track.duration;
     playbackActivityReported = false;
+    playbackActivityId = undefined;
+    lyricText.value = "";
     failedSources = [];
     refreshedSource = false;
     updateLyrics('/online/' + encodeURIComponent(track.id) + '/lyrics', ++lyricRequest);
@@ -439,6 +770,7 @@ if (desktopPlayback || isAndroidOnline) {
         if (activeTrack && !state.ended && !state.failed) {
           current.value = activeTrack;
           nativeId = state.id;
+          nativeQueueOwner = state.queueOwner ?? "";
           restorePosition = undefined;
           updateLyrics("/online/" + encodeURIComponent(activeTrack.id) + "/lyrics", ++lyricRequest);
           applyNativeState(state);
@@ -534,6 +866,7 @@ function deletingTrackFile(event: Event) {
     return;
   playbackController?.abort();
   lyricRequest++;
+  fetchingLyrics.value = false;
   mediaControl.pause(audio.value);
   audio.value?.removeAttribute("src");
   audio.value?.load();
@@ -586,11 +919,13 @@ async function play(track: Track, replace = true, retry = false, position?: numb
   const controller = new AbortController();
   playbackController = controller;
   const request = ++lyricRequest;
+  fetchingLyrics.value = false;
   if (isAndroidOnline) {
     cancelPrefetch();
     preparedTracks.length = 0;
     runNative("pause");
     nativeId = "";
+    nativeQueueOwner = "";
   }
   if (replace) queue.value = [...fallbackTracks.value];
   mediaControl.pause(audio.value);
@@ -616,6 +951,26 @@ async function play(track: Track, replace = true, retry = false, position?: numb
   resolving.value = true;
   try {
     let lyricUrl = "/tracks/" + encodeURIComponent(track.id) + "/lyrics";
+    const cacheQuality = isAndroidOnline && track.online ? quality ?? preferredQuality.value : undefined;
+    if (cacheQuality && !retry) {
+      const item = nativeItem(track, "");
+      nativeId = item.id;
+      buffering.value = true;
+      playbackSource.value = "离线缓存";
+      playbackQuality.value = cacheQuality;
+      const { started } = await androidPlayback.start({
+        ...item, cached: true, cacheQuality, position: position ?? 0, volume: volume.value,
+      });
+      if (request !== lyricRequest) return;
+      if (started) {
+        restorePosition = undefined;
+        await syncServiceQueue();
+        updateLyrics('/online/' + encodeURIComponent(track.id) + '/lyrics', request, controller.signal);
+        return;
+      }
+      nativeId = "";
+      buffering.value = false;
+    }
     if (track.online) {
       const result = await requestOnlinePlayback(track, controller.signal, failedSources, retry, playbackActivityId, quality);
       if (request !== lyricRequest) return;
@@ -640,7 +995,7 @@ async function play(track: Track, replace = true, retry = false, position?: numb
       const item = nativeItem(track, playbackUrl.value);
       nativeId = item.id;
       buffering.value = true;
-      await androidPlayback.start({ ...item, position: position ?? 0, volume: volume.value });
+      await androidPlayback.start({ ...item, cacheQuality, position: position ?? 0, volume: volume.value });
       await syncServiceQueue();
       if (request === lyricRequest) restorePosition = undefined;
     } else if (audio.value) {
@@ -735,6 +1090,7 @@ function playbackError() {
 function pausePlayback() {
   playbackController?.abort();
   lyricRequest++;
+  fetchingLyrics.value = false;
   resolving.value = false;
   buffering.value = false;
   mediaControl.pause(audio.value);
@@ -802,13 +1158,20 @@ function pickNext(delta: number, ended: boolean, skipCurrent = false) {
     const alternatives = queue.value.filter(track => track.available && track.id !== current.value?.id);
     return alternatives[Math.floor(Math.random() * alternatives.length)];
   }
-  const target =
-    forced >= 0
-      ? forced
-      : playbackMode.value === "随机播放"
-        ? Math.floor(Math.random() * queue.value.length)
-        : (index + delta + queue.value.length) % queue.value.length;
-  return queue.value[target];
+  if (forced >= 0 && queue.value[forced].available) return queue.value[forced];
+  if (playbackMode.value === "随机播放") {
+    const available = queue.value.filter(track => track.available && track.id !== current.value?.id);
+    return available[Math.floor(Math.random() * available.length)]
+      ?? queue.value.find(track => track.available && !skipCurrent);
+  }
+  const length = queue.value.length;
+  const start = index < 0 ? (delta > 0 ? -1 : length) : index;
+  for (let step = 1; step <= length; step++) {
+    const offset = start + step * delta;
+    if (ended && playbackMode.value === "顺序播放" && offset >= length) return;
+    const candidate = queue.value[(offset + length) % length];
+    if (candidate?.available && (!skipCurrent || candidate.id !== current.value?.id)) return candidate;
+  }
 }
 function next(delta = 1, ended = false, skipCurrent = false) {
   if (!skipCurrent && ended && playbackMode.value === "单曲循环" && !nextQueuedId) {
@@ -930,11 +1293,16 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
   <el-drawer
     v-model="showQueue"
     title="播放队列"
-    size="min(420px, 100vw)"
+    :direction="queueBottomSheet ? 'btt' : 'rtl'"
+    :size="queueBottomSheet ? 'min(72dvh, 560px)' : 'min(420px, 100vw)'"
     append-to-body
     class="queue-drawer"
+    :class="{
+      'mobile-bottom-sheet': queueBottomSheet,
+      'queue-over-fullscreen-player': queueBottomSheet && showLyrics,
+    }"
     ><p v-if="!queue.length" class="subtle">播放一首歌曲，开始创建队列。</p>
-    <div v-for="track in pagedQueue" :key="track.id" class="queue-item">
+    <div v-for="track in visibleQueue" :key="track.id" class="queue-item">
       <el-button
         class="queue-row"
         :class="{ selected: current?.id === track.id }"
@@ -949,15 +1317,15 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
         :aria-label="'从队列移除 ' + track.title"
         title="移除"
         @click="removeQueuedTrack(track.id)"
-      ><AppIcon name="close" :size="16" /></button>
+      ><AppIcon name="trash" :size="17" /></button>
     </div>
-    <ListPagination
-      v-model:page="queuePage"
-      :page-size="queueSize"
-      :total="queueTotal"
-      compact
-      @update:page-size="resizeQueue"
-  /></el-drawer>
+    <div
+      v-if="visibleQueueCount < queue.length"
+      ref="queueEnd"
+      class="queue-scroll-end"
+      aria-hidden="true"
+    />
+  </el-drawer>
   <el-dialog
     v-model="showLyrics"
     fullscreen
@@ -965,34 +1333,83 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
     :close-on-click-modal="false"
     append-to-body
     @opened="followCurrentLyric"
+    @closed="finishClosingPlayer"
+    :transition="mobileNowPlaying ? 'mobile-player-slide' : undefined"
     class="lyrics-dialog"
     title="正在播放"
     modal-class="lyrics-modal"
     :modal="false"
   >
-    <section class="lyrics-overlay">
+    <section
+      class="lyrics-overlay"
+      :class="{
+        'mobile-now-playing': mobileNowPlaying,
+        'show-full-lyrics': fullLyricView,
+        'swipe-settling': swipeSettling,
+      }"
+      :style="mobileNowPlaying ? {
+        '--cover-top': nowPlayingColors.status,
+        '--cover-bottom': nowPlayingColors.navigation,
+      } : undefined"
+      @touchstart.passive="startCoverSwipe"
+      @touchmove.passive="moveCoverSwipe"
+      @touchend="endCoverSwipe"
+      @touchcancel="cancelCoverSwipe"
+    >
+      <div v-if="mobileNowPlaying" ref="swipeBackground" class="lyric-cover-background" aria-hidden="true">
+        <img v-if="artwork && !coverColors" class="lyric-cover-ambient" :src="artwork" alt="" />
+      </div>
+      <div
+        v-if="previewTrack"
+        ref="swipePreview"
+        class="lyric-swipe-preview"
+        :style="previewColors ? {
+          '--preview-top': previewColors.status,
+          '--preview-bottom': previewColors.navigation,
+        } : undefined"
+        aria-hidden="true"
+      >
+        <img v-if="previewArtwork && !previewColors" class="lyric-cover-ambient" :src="previewArtwork" alt="" />
+        <div class="lyric-preview-content">
+          <div class="large-cover">
+            <img v-if="previewArtwork" :src="previewArtwork" alt="" />
+            <AppIcon v-else name="music" :size="24" />
+          </div>
+          <div class="lyric-track-copy">
+            <h1>{{ previewTrack.title }}</h1>
+            <p>{{ previewTrack.artist }}</p>
+          </div>
+        </div>
+      </div>
       <el-button
         class="close-lyrics icon-button"
-        aria-label="关闭歌词"
-        @click="showLyrics = false"
-        >×</el-button
-      >
+        :aria-label="mobileNowPlaying ? (fullLyricView ? '返回封面' : '收起播放器') : '关闭歌词'"
+        @click="dismissLyrics"
+      ><AppIcon v-if="mobileNowPlaying" :name="fullLyricView ? 'close' : 'collapse'" :size="26" /><span v-else>×</span></el-button>
       <div class="lyrics-workspace">
         <div class="lyric-art">
           <div class="lyric-info">
-            <div class="large-cover">
-              <img
-                v-if="artwork"
-                :src="artwork"
-                @error="artworkError"
-                alt="歌曲封面"
-              /><AppIcon v-else name="music" :size="24" />
-              <span v-if="resolving" class="player-cover-loading" role="status" aria-label="正在加载歌曲">
-                <AppIcon name="refresh" :size="28" spinning />
-              </span>
+            <div ref="swipeCard" class="lyric-swipe-card">
+              <div class="large-cover">
+                <img
+                  v-if="artwork"
+                  :src="artwork"
+                  @error="artworkError"
+                  alt="歌曲封面"
+                /><AppIcon v-else name="music" :size="24" />
+              </div>
+              <div class="lyric-track-copy">
+                <h1>{{ current?.title || "还没有播放歌曲" }}</h1>
+                <p>{{ current?.artist || "选择音乐，开始聆听" }}</p>
+              </div>
+              <button
+                v-if="mobileNowPlaying && !fullLyricView && (lyricLines.length || !(resolving || fetchingLyrics))"
+                type="button"
+                class="lyric-preview"
+                aria-label="查看完整歌词"
+                @click="openFullLyrics"
+              >{{ lyricLines[activeLine]?.text || (lyricLines.length ? "查看歌词" : "暂无歌词") }}</button>
             </div>
-            <h1>{{ current?.title || "还没有播放歌曲" }}</h1>
-            <p>{{ current?.artist || "选择音乐，开始聆听" }}</p>
           </div>
           <div class="lyric-transport">
             <el-button
@@ -1037,6 +1454,15 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
               text
               ><AppIcon name="heart"
             /></el-button>
+            <el-button
+              v-if="mobileNowPlaying"
+              class="icon-button"
+              aria-label="播放队列"
+              aria-haspopup="dialog"
+              :aria-expanded="showQueue"
+              @click="toggleQueue"
+              text
+            ><AppIcon name="queue" :size="22" /></el-button>
             <div class="lyric-volume">
               <AppIcon name="volume" :size="18" /><el-slider
                 v-model="volume"
@@ -1050,14 +1476,14 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
             </div>
           </div>
         </div>
-        <div class="lyrics-column">
+        <div v-show="!mobileNowPlaying || fullLyricView" class="lyrics-column">
           <div
             ref="lyricContainer"
             class="lyric-scroll"
             @wheel="followLyrics = false"
             @touchstart="followLyrics = false"
           >
-            <p v-if="!lyricLines.length" class="subtle">暂无歌词</p>
+            <p v-if="!lyricLines.length && !(resolving || fetchingLyrics)" class="subtle">暂无歌词</p>
             <el-button
               v-for="(line, index) in lyricLines"
               :key="index"
@@ -1098,7 +1524,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
     </section>
   </el-dialog>
   <footer
-    v-show="!showLyrics"
+    v-show="!showLyrics || mobileNowPlaying"
     class="player"
     :style="{ '--player-progress': `${duration > 0 ? Math.min(100, Math.max(0, progress / duration * 100)) : 0}%` }"
   >
@@ -1204,7 +1630,9 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
         class="icon-button"
         :class="{ liked: showQueue }"
         aria-label="播放队列"
-        @click="showQueue = !showQueue"
+        aria-haspopup="dialog"
+        :aria-expanded="showQueue"
+        @click="toggleQueue"
         text
         ><AppIcon name="queue" /></el-button
       ><AppIcon name="volume" :size="18" /><el-slider
@@ -1474,7 +1902,6 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
   place-items: center;
   background: var(--day-selected, #263e2e);
   color: var(--day-muted, #75a986);
-  box-shadow: 0 25px 60px #0005;
   margin-bottom: 30px;
   overflow: hidden;
   font-size: 120px;
@@ -1867,11 +2294,35 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
 :global(.queue-drawer .el-drawer__header) {
   margin-bottom: 8px;
 }
+:global(.queue-drawer.mobile-bottom-sheet .el-drawer__header) {
+  flex: 0 0 auto;
+  min-height: 52px;
+  margin-bottom: 0;
+  padding: 8px 16px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--day-line, var(--border));
+  color: var(--day-text);
+}
+:global(.queue-drawer.mobile-bottom-sheet .el-drawer__title) {
+  font-size: 16px;
+  line-height: 24px;
+}
+:global(.queue-drawer.mobile-bottom-sheet .el-drawer__close-btn) {
+  display: grid;
+  place-items: center;
+  flex: 0 0 36px;
+  height: 36px;
+  color: var(--day-text);
+}
 :global(.queue-drawer .el-drawer__body) {
   padding-top: 8px;
   scrollbar-width: thin;
   scrollbar-color: var(--day-scrollbar, #34513e) transparent;
 }
+:global(.queue-over-fullscreen-player .el-drawer__body) {
+  padding-bottom: max(16px, env(safe-area-inset-bottom, 0px), var(--player-safe-bottom, 0px));
+}
+.queue-scroll-end { height: 1px; }
 .queue-item {
   display: flex;
   align-items: center;
@@ -2512,7 +2963,9 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
 }
 @media (max-width: 700px) {
   :global(html.android .app-shell > .player) {
-    bottom: 0;
+    bottom: var(--player-safe-bottom, 0px);
+    left: var(--player-safe-left, 0px);
+    right: var(--player-safe-right, 0px);
     height: calc(var(--mobile-player-bar-height) + env(safe-area-inset-bottom, 0px));
     padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
     border: 0;
@@ -2530,4 +2983,216 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
     inset: 0;
   }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  :global(.mobile-player-slide-enter-active) {
+    transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  :global(.mobile-player-slide-leave-active) {
+    transition: transform 230ms cubic-bezier(0.4, 0, 0.7, 1);
+  }
+  :global(.mobile-player-slide-enter-from),
+  :global(.mobile-player-slide-leave-to) {
+    transform: translate3d(0, 100%, 0);
+  }
+}
+
+@property --cover-top {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #25312f;
+}
+@property --cover-bottom {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #344640;
+}
+:global(.lyrics-dialog .lyrics-overlay.mobile-now-playing),
+:global(html.android .lyrics-dialog .lyrics-overlay.mobile-now-playing) {
+  box-sizing: border-box;
+  isolation: isolate;
+  overflow: hidden;
+  color: #fff;
+  --player-inset-top: max(env(safe-area-inset-top, 0px), var(--player-safe-top, 0px));
+  --player-inset-bottom: max(env(safe-area-inset-bottom, 0px), var(--player-safe-bottom, 0px));
+  --player-top: calc(58px + var(--player-inset-top));
+  --player-inline: max(clamp(18px, 6vw, 32px), var(--player-safe-left, 0px), var(--player-safe-right, 0px));
+  padding: var(--player-top) var(--player-inline) calc(14px + var(--player-inset-bottom));
+  --day-muted: #ffffffbe;
+  --day-text: #fff;
+  --el-text-color-regular: #fff;
+  --el-color-primary: #e6f8ef;
+}
+:global(.lyrics-dialog .lyrics-overlay.mobile-now-playing),
+:global(html.android .lyrics-dialog .lyrics-overlay.mobile-now-playing),
+.lyric-cover-background,
+.lyric-swipe-preview {
+  background:
+    linear-gradient(to bottom, rgb(0 0 0 / 19%), transparent 25%, transparent 69%, rgb(0 0 0 / 24%)),
+    radial-gradient(ellipse at 74% 36%, rgb(255 255 255 / 13%), transparent 66%),
+    linear-gradient(155deg, var(--cover-top) 5%, var(--cover-bottom) 100%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mobile-now-playing:not(.swipe-settling) { transition: --cover-top 300ms, --cover-bottom 300ms; }
+}
+.lyric-cover-ambient {
+  position: absolute;
+  inset: -8%;
+  z-index: -1;
+  width: 116%;
+  height: 116%;
+  object-fit: cover;
+  opacity: 0.3;
+  filter: blur(48px) brightness(0.55);
+  pointer-events: none;
+}
+:global(.lyrics-dialog .mobile-now-playing .close-lyrics) {
+  inset: calc(8px + var(--player-inset-top)) auto auto max(14px, var(--player-safe-left, 0px));
+  width: 44px;
+  height: 44px;
+  color: #fff;
+}
+.mobile-now-playing .lyrics-workspace {
+  width: min(100%, 520px);
+  grid-template: "info" minmax(0, 1fr) "timeline" auto "transport" auto / minmax(0, 1fr);
+  gap: 8px;
+}
+.mobile-now-playing.show-full-lyrics .lyrics-workspace {
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "info" "lyrics" "timeline" "transport";
+}
+.mobile-now-playing .lyric-art { display: contents; }
+.mobile-now-playing .lyric-info {
+  grid-area: info;
+  min-height: 0;
+  min-width: 0;
+  text-align: left;
+  align-self: start;
+  overflow: auto;
+  padding-top: 4px;
+}
+.mobile-now-playing .large-cover {
+  width: min(100%, 45dvh, 420px);
+  border-radius: 16px;
+  margin: 0 auto clamp(12px, 3dvh, 24px);
+}
+.mobile-now-playing:not(.show-full-lyrics) .lyric-info {
+  align-self: stretch;
+  overflow: visible;
+}
+.mobile-now-playing:not(.show-full-lyrics) { touch-action: none; }
+.lyric-swipe-card { display: contents; }
+.mobile-now-playing:not(.show-full-lyrics) .lyric-swipe-card {
+  display: block;
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+}
+.lyric-cover-background,
+.lyric-swipe-preview {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  isolation: isolate;
+  overflow: hidden;
+  pointer-events: none;
+}
+.lyric-cover-background {
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+}
+.lyric-swipe-preview {
+  transform: translate3d(0, 100%, 0);
+  will-change: transform;
+  box-sizing: border-box;
+  padding: calc(var(--player-top) + 4px) var(--player-inline) 0;
+  --cover-top: var(--preview-top, #25312f);
+  --cover-bottom: var(--preview-bottom, #344640);
+}
+.lyric-preview-content {
+  width: min(100%, 520px);
+  margin-inline: auto;
+}
+.lyric-preview-content h1 {
+  margin: 0;
+  font-size: clamp(18px, 5vw, 24px);
+}
+.lyric-preview-content p {
+  margin: 4px 0 0;
+  color: var(--day-muted);
+}
+.mobile-now-playing .lyric-timeline,
+.mobile-now-playing .lyric-transport {
+  position: relative;
+  z-index: 1;
+}
+.mobile-now-playing.show-full-lyrics .lyric-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.mobile-now-playing.show-full-lyrics .large-cover {
+  width: 54px;
+  flex: 0 0 54px;
+  margin: 0;
+  border-radius: 8px;
+}
+.mobile-now-playing .lyric-track-copy,
+.mobile-now-playing .lyric-preview,
+.mobile-now-playing .lyric-scroll {
+  text-shadow: 0 1px 5px rgb(0 0 0 / 55%);
+}
+.mobile-now-playing .lyric-track-copy { min-width: 0; }
+.mobile-now-playing .lyric-art h1 { font-size: clamp(18px, 5vw, 24px); }
+.mobile-now-playing .lyric-art p { margin-top: 4px; color: var(--day-muted); }
+.mobile-now-playing .lyric-info :is(h1, p),
+.lyric-preview {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lyric-preview {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #fff;
+  text-align: left;
+  font-size: 17px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mobile-now-playing .lyrics-column { grid-area: lyrics; }
+.mobile-now-playing .lyric-scroll {
+  padding: 12px 0;
+  mask-image: linear-gradient(transparent, #000 10%, #000 90%, transparent);
+}
+.mobile-now-playing .lyric-scroll :deep(.el-button) {
+  justify-content: flex-start;
+  text-align: left;
+  color: #ffffffa0;
+}
+.mobile-now-playing .lyric-scroll :deep(.el-button.current) { color: #fff; }
+.mobile-now-playing .lyric-timeline { grid-area: timeline; }
+.mobile-now-playing .lyric-spectrum { display: none; }
+.mobile-now-playing .lyric-progress { min-height: 32px; }
+.mobile-now-playing .lyric-progress :deep(.el-slider) {
+  --el-slider-main-bg-color: var(--green, #43ce83);
+  --el-slider-height: 6px;
+  --el-slider-button-size: 10px;
+}
+.mobile-now-playing .lyric-progress :deep(.el-slider__button) {
+  box-sizing: border-box;
+  background-color: var(--el-slider-main-bg-color);
+}
+.mobile-now-playing .lyric-transport {
+  grid-area: transport;
+  justify-content: space-between;
+  gap: 4px;
+  margin: 0;
+}
+.mobile-now-playing .lyric-transport .icon-button { color: #fff; }
+.mobile-now-playing .lyric-transport > .el-button { margin-left: 0; }
+.mobile-now-playing .lyric-volume { display: none; }
 </style>

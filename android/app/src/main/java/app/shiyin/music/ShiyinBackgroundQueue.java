@@ -18,6 +18,7 @@ import com.getcapacitor.PluginCall;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import android.os.Bundle;
+import android.net.Uri;
 import java.io.ByteArrayInputStream;
 import java.util.UUID;
 
@@ -30,6 +31,7 @@ final class ShiyinBackgroundQueue {
     private final WebView host;
     private final android.os.PowerManager.WakeLock workLock;
     private final JSONObject config;
+    private final ShiyinAudioCache audioCache;
     private final JSONArray tracks;
     private final ShiyinNetwork network = new ShiyinNetwork();
     private boolean ready, busy, closed;
@@ -50,10 +52,11 @@ final class ShiyinBackgroundQueue {
     };
 
     @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
-    ShiyinBackgroundQueue(Context context, Player player, JSONObject config) {
+    ShiyinBackgroundQueue(Context context, Player player, JSONObject config, ShiyinAudioCache audioCache) {
         this.player = player;
         this.lastTrackId = currentId();
         this.config = config;
+        this.audioCache = audioCache;
         forcedId = config.optString("nextId");
         android.os.PowerManager power = (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
         workLock = power.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "shiyin:source-resolution");
@@ -144,7 +147,7 @@ final class ShiyinBackgroundQueue {
     }
 
     void prefetch() {
-        if (closed || !ready || busy || player.hasNextMediaItem() || !player.getPlayWhenReady()) return;
+        if (closed || busy || player.hasNextMediaItem() || !player.getPlayWhenReady()) return;
         int previous = player.getCurrentMediaItemIndex();
         if (previous > 0) player.removeMediaItems(0, previous);
         JSONObject next = nextTrack(currentId());
@@ -225,62 +228,74 @@ final class ShiyinBackgroundQueue {
         workLock.acquire(65000);
         busy = true;
         int requestToken = ++token;
+        String cached = audioCache.findComplete(track.optString("id"), quality());
+        if (cached != null) {
+            main.post(() -> complete(requestToken, "", "", cached));
+            return;
+        }
         if (ready) dispatch(requestToken);
         main.postDelayed(() -> {
             if (!closed && busy && token == requestToken) resolved(requestToken, "", "后台取链超时");
         }, 60000);
     }
 
+    private String quality() { return config.optString("quality", "320k"); }
+
     private void dispatch(int requestToken) {
         host.evaluateJavascript("globalThis.shiyinResolve(" + requestToken + "," + requested.toString()
-            + "," + JSONObject.quote(config.optString("quality", "320k")) + ")", null);
+            + "," + JSONObject.quote(quality()) + ")", null);
     }
 
     @JavascriptInterface public void resolved(int requestToken, String result, String error) {
-        main.post(() -> {
-            if (closed) return;
-            if (requestToken == 0) {
-                ready = true;
-                if (busy) dispatch(token); else prefetch();
-                return;
+        main.post(() -> complete(requestToken, result, error, null));
+    }
+
+    private void complete(int requestToken, String result, String error, String cached) {
+        if (closed) return;
+        if (requestToken == 0) {
+            ready = true;
+            if (busy) dispatch(token); else prefetch();
+            return;
+        }
+        if (requestToken != token || !busy) return;
+        busy = false;
+        if (workLock.isHeld()) workLock.release();
+        try {
+            if (!error.isEmpty()) throw new Exception(error);
+            Uri uri = cached == null ? ShiyinNetwork.mediaUri(new JSONObject(result).getString("audioUrl"))
+                : ShiyinAudioCache.OFFLINE_URI;
+            String key = cached == null ? ShiyinAudioCache.streamKey(requested.optString("id"), quality(), uri) : cached;
+            Bundle extras = new Bundle();
+            extras.putString(ShiyinPlaybackService.TRACK_ID, requested.optString("id"));
+            extras.putString(ShiyinPlaybackService.QUEUE_OWNER, config.optString("currentId"));
+            MediaItem item = new MediaItem.Builder().setMediaId(UUID.randomUUID().toString())
+                .setUri(uri).setCustomCacheKey(key)
+                .setMediaMetadata(new MediaMetadata.Builder().setTitle(requested.optString("title"))
+                    .setArtist(requested.optString("artist")).setAlbumTitle(requested.optString("album"))
+                    .setExtras(extras).build()).build();
+            boolean wanted = player.getPlayWhenReady() || playAfterSkip;
+            playAfterSkip = false;
+            if (replacing) { player.setMediaItem(item, resumePosition); player.prepare(); }
+            else {
+                boolean ended = player.getPlaybackState() == Player.STATE_ENDED;
+                player.addMediaItem(item);
+                if (ended && player.hasNextMediaItem()) { player.seekToNextMediaItem(); player.prepare(); }
             }
-            if (requestToken != token || !busy) return;
-            busy = false;
-            if (workLock.isHeld()) workLock.release();
-            try {
-                if (!error.isEmpty()) throw new Exception(error);
-                JSONObject value = new JSONObject(result);
-                Bundle extras = new Bundle();
-                extras.putString(ShiyinPlaybackService.TRACK_ID, requested.optString("id"));
-                MediaItem item = new MediaItem.Builder().setMediaId(UUID.randomUUID().toString())
-                    .setUri(ShiyinNetwork.mediaUri(value.getString("audioUrl")))
-                    .setMediaMetadata(new MediaMetadata.Builder().setTitle(requested.optString("title"))
-                        .setArtist(requested.optString("artist")).setAlbumTitle(requested.optString("album"))
-                        .setExtras(extras).build()).build();
-                boolean wanted = player.getPlayWhenReady() || playAfterSkip;
-                playAfterSkip = false;
-                if (replacing) { player.setMediaItem(item, resumePosition); player.prepare(); }
-                else {
-                    boolean ended = player.getPlaybackState() == Player.STATE_ENDED;
-                    player.addMediaItem(item);
-                    if (ended && player.hasNextMediaItem()) { player.seekToNextMediaItem(); player.prepare(); }
+            if (wanted) player.play();
+            Log.i("ShiyinPlayback", "Background source ready: " + requested.optString("id"));
+        } catch (Exception failure) {
+            Log.w("ShiyinPlayback", "Background resolve failed: " + requested.optString("id") + ": " + failure.getMessage());
+            if (++skipped < tracks.length()) {
+                JSONObject next = nextTrack(requested.optString("id"), true, true);
+                if (next != null) {
+                    resolve(next, replacing);
+                    resumePosition = 0;
+                    return;
                 }
-                if (wanted) player.play();
-                Log.i("ShiyinPlayback", "Background source ready: " + requested.optString("id"));
-            } catch (Exception failure) {
-                Log.w("ShiyinPlayback", "Background resolve failed: " + requested.optString("id") + ": " + failure.getMessage());
-                if (++skipped < tracks.length()) {
-                    JSONObject next = nextTrack(requested.optString("id"), true, true);
-                    if (next != null) {
-                        resolve(next, replacing);
-                        resumePosition = 0;
-                        return;
-                    }
-                }
-                playAfterSkip = false;
-                player.pause();
             }
-        });
+            playAfterSkip = false;
+            player.pause();
+        }
     }
 
     void close() {

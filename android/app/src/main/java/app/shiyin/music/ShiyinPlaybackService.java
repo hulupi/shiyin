@@ -13,6 +13,8 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.datasource.cache.CacheDataSource;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -27,12 +29,20 @@ import java.util.Collections;
 
 @UnstableApi
 public final class ShiyinPlaybackService extends MediaSessionService {
+    static final String QUEUE_OWNER = "shiyinQueueOwner";
     static final String TRACK_ID = "shiyinTrackId";
     private static final SessionCommand FAVORITE = new SessionCommand("shiyin.favorite.add", Bundle.EMPTY);
     private static final SessionCommand UNFAVORITE = new SessionCommand("shiyin.favorite.remove", Bundle.EMPTY);
     static ShiyinPlaybackService active;
     private ShiyinBackgroundQueue backgroundQueue;
     private MediaSession session;
+    private ShiyinAudioCache audioCache;
+
+    ShiyinAudioCache audioCache() { return audioCache; }
+
+    String cachedAudio(String trackId, String quality) {
+        return audioCache == null ? null : audioCache.findComplete(trackId, quality);
+    }
     private SessionPlayer sessionPlayer;
     void configureQueue(org.json.JSONObject config) {
         Player player = sessionPlayer.delegate();
@@ -42,7 +52,7 @@ public final class ShiyinPlaybackService extends MediaSessionService {
         if (backgroundQueue != null) backgroundQueue.close();
         int upcoming = player.getCurrentMediaItemIndex() + 1;
         if (upcoming < player.getMediaItemCount()) player.removeMediaItems(upcoming, player.getMediaItemCount());
-        backgroundQueue = new ShiyinBackgroundQueue(this, player, config);
+        backgroundQueue = new ShiyinBackgroundQueue(this, player, config, audioCache);
         sessionPlayer.refreshCommands();
     }
     void stopBackground() {
@@ -94,8 +104,13 @@ public final class ShiyinPlaybackService extends MediaSessionService {
         favorites = ShiyinFavorites.store(this);
         OkHttpDataSource.Factory network = new OkHttpDataSource.Factory(ShiyinNetwork.mediaClient())
             .setUserAgent("Mozilla/5.0");
+        audioCache = new ShiyinAudioCache(this);
+        CacheDataSource.Factory cachedNetwork = new CacheDataSource.Factory()
+            .setCache(audioCache.storage)
+            .setUpstreamDataSourceFactory(new DefaultDataSource.Factory(this, network))
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
         ExoPlayer player = new ExoPlayer.Builder(this)
-            .setMediaSourceFactory(new DefaultMediaSourceFactory(network))
+            .setMediaSourceFactory(new DefaultMediaSourceFactory(cachedNetwork))
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -205,6 +220,7 @@ public final class ShiyinPlaybackService extends MediaSessionService {
             session.release();
             session = null;
         }
+        if (audioCache != null) audioCache.storage.release();
         super.onDestroy();
     }
 }

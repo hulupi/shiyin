@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import "../styles/mobile-bottom-sheet.scss";
 import { isAndroidOnline } from "../services/platform";
 import { appUrl } from "../services/urls";
 import { computed, ref } from "vue";
@@ -290,7 +291,7 @@ async function download() {
   <el-drawer
     v-if="sheetMounted"
     v-model="sheetOpen"
-    class="track-action-sheet"
+    class="mobile-bottom-sheet"
     direction="btt"
     size="auto"
     title="歌曲操作"
@@ -449,21 +450,6 @@ async function download() {
   .track-actions-mobile.el-button {
     display: inline-flex;
   }
-}
-
-:global(.track-action-sheet.el-drawer) {
-  max-height: min(72dvh, 640px);
-  border-radius: 20px 20px 0 0;
-  color: var(--day-text);
-  background: var(--day-surface);
-}
-
-:global(.track-action-sheet .el-drawer__body) {
-  --el-drawer-padding-primary: 0px;
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding: 0 16px max(16px, env(safe-area-inset-bottom));
 }
 
 .track-sheet-summary {

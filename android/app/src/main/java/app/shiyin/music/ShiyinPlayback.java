@@ -56,6 +56,7 @@ public final class ShiyinPlayback extends Plugin {
         state.put("id", item == null ? "" : item.mediaId);
         Bundle extras = item == null ? null : item.mediaMetadata.extras;
         state.put("trackId", extras == null ? "" : extras.getString(ShiyinPlaybackService.TRACK_ID, ""));
+        state.put("queueOwner", extras == null ? "" : extras.getString(ShiyinPlaybackService.QUEUE_OWNER, ""));
         state.put("serviceQueue", ShiyinPlaybackService.active != null && ShiyinPlaybackService.active.ownsQueue());
         state.put("playing", player.isPlaying());
         state.put("buffering", player.getPlayWhenReady() && player.getPlaybackState() == Player.STATE_BUFFERING);
@@ -69,7 +70,14 @@ public final class ShiyinPlayback extends Plugin {
     }
 
     private static MediaItem mediaItem(PluginCall call) throws IOException {
-        Uri uri = ShiyinNetwork.mediaUri(call.getString("path", ""));
+        String trackId = call.getString("trackId", "");
+        String quality = call.getString("cacheQuality", "");
+        boolean offline = call.getBoolean("cached", false);
+        String key = offline && ShiyinPlaybackService.active != null
+            ? ShiyinPlaybackService.active.cachedAudio(trackId, quality) : null;
+        if (offline && key == null) return null;
+        Uri uri = offline ? ShiyinAudioCache.OFFLINE_URI : ShiyinNetwork.mediaUri(call.getString("path", ""));
+        if (!offline && !quality.isEmpty()) key = ShiyinAudioCache.streamKey(trackId, quality, uri);
         Bundle extras = new Bundle();
         extras.putString(ShiyinPlaybackService.TRACK_ID, call.getString("trackId", ""));
         MediaMetadata.Builder metadata = new MediaMetadata.Builder().setExtras(extras)
@@ -77,21 +85,45 @@ public final class ShiyinPlayback extends Plugin {
             .setAlbumTitle(call.getString("album", ""));
         String artwork = call.getString("artwork", "");
         if (artwork.startsWith("https://")) metadata.setArtworkUri(Uri.parse(artwork));
-        return new MediaItem.Builder().setUri(uri).setMediaId(call.getString("id", ""))
+        return new MediaItem.Builder().setUri(uri).setCustomCacheKey(key).setMediaId(call.getString("id", ""))
             .setMediaMetadata(metadata.build()).build();
     }
 
     @PluginMethod public void start(PluginCall call) {
-        MediaItem item;
-        try { item = mediaItem(call); }
-        catch (IOException error) { call.reject("音频地址已失效，请重新播放"); return; }
         withPlayer(call, player -> {
+            MediaItem item;
+            try { item = mediaItem(call); }
+            catch (IOException error) { call.reject("音频地址已失效，请重新播放"); return; }
+            JSObject result = new JSObject();
+            result.put("started", item != null);
+            if (item == null) { call.resolve(result); return; }
             if (ShiyinPlaybackService.active != null) ShiyinPlaybackService.active.stopBackground();
             player.setMediaItem(item, Math.max(0, Math.round(call.getDouble("position", 0.0) * 1000)));
             player.setVolume(call.getFloat("volume", 1.0f));
             player.prepare();
             player.play();
-            call.resolve();
+            call.resolve(result);
+        });
+    }
+
+    @PluginMethod public void cacheSettings(PluginCall call) {
+        withPlayer(call, player -> {
+            ShiyinPlaybackService service = ShiyinPlaybackService.active;
+            ShiyinAudioCache cache = service == null ? null : service.audioCache();
+            if (cache == null) { call.reject("播放缓存暂不可用"); return; }
+            Long limit = call.getLong("limitBytes");
+            if (limit != null) {
+                if (limit < ShiyinAudioCache.DEFAULT_LIMIT / 4 || limit > ShiyinAudioCache.DEFAULT_LIMIT * 10) {
+                    call.reject("缓存上限无效");
+                    return;
+                }
+                cache.setLimit(limit);
+            }
+            if (call.getBoolean("clear", false)) cache.clear();
+            JSObject result = new JSObject();
+            result.put("limitBytes", cache.limitBytes());
+            result.put("usedBytes", cache.storage.getCacheSpace());
+            call.resolve(result);
         });
     }
 

@@ -198,6 +198,13 @@ onUnmounted(() => {
   background: var(--el-bg-color-page);
 }
 
+:global(html.android .app-shell) {
+  box-sizing: border-box;
+  height: calc(100dvh - var(--player-safe-top, 0px) - var(--player-safe-bottom, 0px));
+  margin-top: var(--player-safe-top, 0px);
+  margin-inline: var(--player-safe-left, 0px) var(--player-safe-right, 0px);
+}
+
 .app-shell > main {
   position: relative;
   margin: 0;
@@ -246,10 +253,16 @@ onUnmounted(() => {
   --app-safe-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
   --app-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
 }
-// Android already lays the WebView out between the native bars.
 :global(html.android) {
-  --app-safe-top: 0px;
-  --app-safe-bottom: 0px;
+  --app-safe-top: var(--player-safe-top, 0px);
+  --app-safe-bottom: var(--player-safe-bottom, 0px);
+}
+:global(html.android body) {
+  background: linear-gradient(
+    to bottom,
+    var(--el-bg-color-page) 0 calc(100% - var(--app-safe-bottom)),
+    var(--android-player-background, var(--el-bg-color-page)) 0
+  );
 }
 @media (max-width: 700px) {
   .app-shell {
@@ -259,6 +272,9 @@ onUnmounted(() => {
     --mobile-header-icon-inset: 8px;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: var(--mobile-header-height) minmax(0, 1fr);
+  }
+  :global(html.android .app-shell) {
+    padding-top: 0;
   }
   :global(.app-shell:has(> main .has-detail-toolbar)) {
     grid-template-rows: minmax(0, 1fr);

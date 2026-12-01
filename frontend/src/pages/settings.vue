@@ -21,6 +21,7 @@ import {
 import { requestApi as api } from "../services/api";
 import { reportError as message, inform } from "../services/feedback";
 import { confirmAction } from "../services/dialog";
+import { androidPlayback, type AndroidCacheSettings } from "../android/playback";
 const appVersion = __APP_VERSION__;
 const sections = ([
   { id: "directories", label: "存储目录" },
@@ -28,17 +29,56 @@ const sections = ([
   { id: "sources", label: "音源管理" },
   { id: "quality", label: "播放音质" },
   { id: "downloads", label: "下载设置" },
+  { id: "cache", label: "播放缓存" },
   { id: "charts", label: "榜单设置" },
   { id: "logs", label: "日志" },
   { id: "backup", label: "备份与恢复" },
   { id: "about", label: "关于" },
-] as const).filter(section => !isAndroidOnline || !["directories", "downloads", "backup", "about"].includes(section.id));
+] as const).filter(section => isAndroidOnline
+  ? !["directories", "downloads", "backup", "about"].includes(section.id)
+  : section.id !== "cache");
 const detail = ref<HTMLElement>();
 const navigation = ref<HTMLElement>();
 const indicatorCenter = ref<number>();
 const activeSection = computed(() =>
   sections.find(section => section.id === route.value.query.section)?.id ?? sections[0].id,
 );
+const cache = ref<AndroidCacheSettings>();
+const cacheBusy = ref(false);
+const cacheLimits = [256, 512, 1024, 2048, 5120, 10240];
+const mib = 1024 * 1024;
+
+function cacheSize(bytes: number) {
+  const units = bytes >= mib * 1024 ? mib * 1024 : mib;
+  if (bytes > 0 && bytes < mib / 100) return "< 0.01 MB";
+  return new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 }).format(bytes / units)
+    + (units === mib ? " MB" : " GB");
+}
+
+async function refreshCache(options: { limitBytes?: number; clear?: boolean } = {}) {
+  if (cacheBusy.value) return;
+  cacheBusy.value = true;
+  try {
+    cache.value = await androidPlayback.cacheSettings(options);
+    if (options.clear) inform("播放缓存已清除");
+  } catch (error) {
+    message(error);
+  } finally {
+    cacheBusy.value = false;
+  }
+}
+
+async function clearPlaybackCache() {
+  if (!cache.value?.usedBytes || cacheBusy.value) return;
+  if (await confirmAction("清除后，已缓存的歌曲需要联网重新缓存，正在离线播放的歌曲也可能中断。", "清除播放缓存")) {
+    await refreshCache({ clear: true });
+  }
+}
+
+watch([activeSection, () => route.value.page], ([section, page]) => {
+  if (isAndroidOnline && section === "cache" && page === "设置") void refreshCache();
+}, { immediate: true });
+
 function positionActiveSection() {
   const nav = navigation.value;
   const active = nav?.querySelector<HTMLElement>('[aria-current="page"]');
@@ -344,6 +384,29 @@ const musicDirectoryPlaceholder = chooseDirectory
               aria-label="单音源降级"
               @change="saveSourceFallback"
             />
+          </div>
+        </section>
+        <section v-if="isAndroidOnline && activeSection === 'cache'" class="settings-panel">
+          <div class="setting-row">
+            <div>
+              <strong>缓存上限</strong>
+              <p>超过上限时，优先清理最久未使用的音频。</p>
+            </div>
+            <el-select
+              :model-value="cache?.limitBytes"
+              :disabled="!cache || cacheBusy"
+              aria-label="播放缓存上限"
+              @change="refreshCache({ limitBytes: $event })"
+            >
+              <el-option v-for="size in cacheLimits" :key="size" :value="size * mib" :label="cacheSize(size * mib)" />
+            </el-select>
+          </div>
+          <div class="setting-row">
+            <div>
+              <strong>已缓存容量</strong>
+              <p>{{ cache ? cacheSize(cache.usedBytes) : cacheBusy ? "读取中…" : "容量暂不可用" }}</p>
+            </div>
+            <el-button :disabled="!cache?.usedBytes || cacheBusy" @click="clearPlaybackCache">清除缓存</el-button>
           </div>
         </section>
         <section v-show="activeSection === 'downloads'" class="settings-panel">
