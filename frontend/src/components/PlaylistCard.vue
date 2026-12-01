@@ -148,4 +148,7 @@ const emit = defineEmits<{ open: []; play: []; rename: []; remove: [] }>();
     transform: none;
   }
 }
+@media (max-width: 700px) {
+  .card-play.el-button { display: none; }
+}
 </style>

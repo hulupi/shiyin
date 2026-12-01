@@ -23,14 +23,21 @@
     -webkit-tap-highlight-color: transparent;
   }
 
+  :is(button, [role="button"], a):is(:active, :focus:not(:focus-visible)) {
+    box-shadow: none !important;
+  }
+
   // Touch browsers can keep :hover active after a tap.
-  :is(button.icon-button, button.selection-toggle, button.el-button.is-text:not(.has-bg)):is(:hover, :focus:not(:focus-visible)):not(:active) {
+  :is(button.icon-button, button.selection-toggle, button.el-button.is-text:not(.has-bg), .track-sheet-actions button):is(:hover, :active, :focus:not(:focus-visible)) {
     background-color: transparent !important;
   }
 
-  .el-button:not(.is-text):not(.is-link):is(:hover, :focus:not(:focus-visible)):not(:active) {
+  .el-button:not(.is-text):not(.is-link):is(:hover, :active, :focus:not(:focus-visible)) {
     --el-button-hover-bg-color: var(--el-button-bg-color);
     --el-button-hover-border-color: var(--el-button-border-color);
     --el-button-hover-text-color: var(--el-button-text-color);
+    --el-button-active-bg-color: var(--el-button-bg-color);
+    --el-button-active-border-color: var(--el-button-border-color);
+    --el-button-active-text-color: var(--el-button-text-color);
   }
 }

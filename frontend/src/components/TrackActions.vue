@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import "../styles/mobile-bottom-sheet.scss";
+import { saveAndroidAudio } from "../android/network";
+import { androidArtworkUrl, loadKuwoArtwork } from "../android/artwork";
+import { readAndroidDownloadSettings } from "../android/downloadSettings";
 import { isAndroidOnline } from "../services/platform";
 import { appUrl } from "../services/urls";
 import { computed, ref } from "vue";
@@ -9,11 +12,16 @@ import type { Track } from "../../../backend/src/contracts";
 import { requestApi as api } from "../services/api";
 import { fileSize, platformName } from "../services/music";
 import TrackCover from "./TrackCover.vue";
+import PlaylistDialog from "./PlaylistDialog.vue";
+import { ElDialog } from "element-plus";
 import AppIcon from "./AppIcon.vue";
 const props = defineProps<{
   track: Track;
   favorite: boolean;
   removable?: boolean;
+  forceSheet?: boolean;
+  fullscreenPlayer?: boolean;
+  playbackDuration?: number;
   downloadUrl?: string;
   extraActions?: { id: string; name: string; disabled?: boolean }[];
 }>();
@@ -59,6 +67,16 @@ const audioInfo = computed(() => {
     { label: "文件位置", value: item.fileLocation || onlineLocation },
   ].filter((row) => row.value);
 });
+const playbackInfo = computed(() => {
+  const track = props.track;
+  const seconds = Math.floor(props.playbackDuration || track.duration || 0);
+  return [
+    { label: "格式", icon: "format", value: track.format?.toUpperCase() },
+    { label: "文件大小", icon: "fileSize", value: track.size > 0 ? fileSize(track.size) : "" },
+    { label: "时长", icon: "duration", value: seconds > 0 ? Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") : "" },
+    { label: "来源", icon: "source", value: track.platform ? platformName(track.platform) : "" },
+  ];
+});
 const playlists = ref<{ id: string; name: string; count: number }[]>([]),
   playlistId = ref(""),
   newName = ref("");
@@ -69,7 +87,7 @@ const entries = computed(() => [
   { id: "favorite", name: "收藏", icon: "heart" },
   { id: "playlist", name: "加入歌单", icon: "我的歌单" },
   { id: "details", name: "详情", icon: "music" },
-  ...(!isAndroidOnline ? [{
+  ...(!isAndroidOnline || props.track.online ? [{
     id: "download",
     name: props.downloadUrl
       ? "下载文件"
@@ -103,7 +121,10 @@ const menuEntries = computed(() => [
 const sheetOpen = ref(false);
 const sheetMounted = ref(false);
 const sheetEntries = computed(() =>
-  menuEntries.value.filter(entry => entry.id !== "favorite" && entry.id !== "details")
+  menuEntries.value.filter(entry =>
+    entry.id !== "favorite" && entry.id !== "details" &&
+    !(props.fullscreenPlayer && ["play", "next", "queue"].includes(entry.id)),
+  )
     .sort((first, second) => Number(second.id === "download") - Number(first.id === "download")),
 );
 function openSheet() {
@@ -244,6 +265,40 @@ async function download() {
   if (busy.value) return;
   busy.value = true;
   try {
+    if (isAndroidOnline) {
+      const track = props.track;
+      ElMessage.info("正在下载 " + track.title);
+      const settings = readAndroidDownloadSettings();
+      const songUrl = "/online/" + encodeURIComponent(track.id);
+      const [result, lyrics, coverUrl] = await Promise.all([
+        api(songUrl + "/resolve", { method: "POST", body: JSON.stringify({ quality: settings.quality }) }),
+        settings.embedMetadata || settings.saveLyrics
+          ? api(songUrl + "/lyrics").then(result => String(result.text || "")).catch(() => "")
+          : "",
+        settings.embedMetadata
+          ? androidArtworkUrl(track.image || "") || loadKuwoArtwork(track.id).catch(() => "")
+          : "",
+      ]);
+      const extension = result.quality.startsWith("flac") ? "flac" : "mp3";
+      const parts = settings.filenameFormat === "artist-title"
+        ? [track.artist, track.title] : [track.title, track.artist];
+      const name = parts.filter(Boolean).join(" - ")
+        .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim();
+      let safeName = "";
+      const encoder = new TextEncoder();
+      for (const character of name) {
+        if (encoder.encode(safeName + character).length > 200) break;
+        safeName += character;
+      }
+      const { saved, warning } = await saveAndroidAudio({
+        path: result.audioUrl, filename: (safeName || "music") + "." + extension,
+        title: track.title, artist: track.artist, album: track.album,
+        lyrics, coverUrl, embedMetadata: settings.embedMetadata, saveLyrics: settings.saveLyrics,
+      });
+      if (saved && warning) ElMessage.warning("歌曲已保存，" + warning);
+      else if (saved) emit("notify", "歌曲已保存");
+      return;
+    }
     await api("/downloads", {
       method: "POST",
       body: JSON.stringify({ trackId: props.track.id }),
@@ -257,7 +312,7 @@ async function download() {
 }
 </script>
 <template>
-  <el-dropdown class="track-actions-desktop" trigger="click" placement="bottom-end" @command="choose"
+  <el-dropdown v-if="!forceSheet" class="track-actions-desktop" trigger="click" placement="bottom-end" @command="choose"
     ><el-button
       text
       class="icon-button more-button"
@@ -282,6 +337,7 @@ async function download() {
   <el-button
     text
     class="icon-button more-button track-actions-mobile"
+    :class="{ 'track-actions-forced-sheet': forceSheet }"
     aria-label="更多操作"
     aria-haspopup="dialog"
     :aria-expanded="sheetOpen"
@@ -332,9 +388,14 @@ async function download() {
         <AppIcon name="发现歌单" :size="21" />
         <span>专辑：{{ track.album }}</span>
       </div>
+      <div v-for="row in fullscreenPlayer ? playbackInfo : []" :key="row.label" class="track-sheet-metadata">
+        <AppIcon :name="row.icon" :size="21" />
+        <span>{{ row.label }}：{{ row.value || "未知" }}</span>
+      </div>
     </div>
   </el-drawer>
-  <el-dialog
+  <component
+    :is="panel === 'playlist' ? PlaylistDialog : ElDialog"
     v-if="panelOpen"
     v-model="panelOpen"
     class="music-dialog"
@@ -433,7 +494,7 @@ async function download() {
           >
         </footer></template
       >
-    </el-form></el-dialog
+    </el-form></component
   >
 </template>
 
@@ -451,6 +512,8 @@ async function download() {
     display: inline-flex;
   }
 }
+
+.track-actions-forced-sheet.el-button { display: inline-flex; }
 
 .track-sheet-summary {
   display: flex;
@@ -566,14 +629,14 @@ async function download() {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 20px 0;
-  margin-bottom: 15px;
-  border-bottom: 1px solid var(--border);
+  padding: 12px 0 0;
+  margin-bottom: 20px;
 }
 
 .modal-song :deep(.cover) {
   width: 60px;
   height: 60px;
+  border-radius: 8px;
 }
 
 .modal-song > div:last-child {
@@ -588,15 +651,15 @@ async function download() {
 
 .modal-song p {
   font-size: 13px;
-  margin-top: 5px;
+  margin: 5px 0 0;
+  color: var(--day-muted);
 }
 
 
 .modal-label {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  margin-top: 17px;
+  margin: 0 0 12px;
   font-size: 14px;
   color: var(--day-muted, #a1b9aa);
 }
@@ -613,7 +676,7 @@ async function download() {
 .modal-inline-form {
   display: flex;
   gap: 10px;
-  margin-top: 18px;
+  margin-top: 0;
 }
 
 .modal-inline-form input {
@@ -644,7 +707,28 @@ async function download() {
 .modal-label :deep(.el-select) {
   display: block;
   width: 100%;
-  margin-top: 9px;
+}
+@media (max-width: 700px) {
+  .modal-song :deep(.cover) {
+    width: 48px;
+    height: 48px;
+  }
+
+  .modal-label :deep(.el-select__wrapper),
+  .modal-inline-form :deep(.el-input__wrapper),
+  .modal-inline-form .el-button,
+  :global(.playlist-sheet footer .el-button) {
+    box-sizing: border-box;
+    height: 36px;
+    min-height: 36px;
+    border-radius: 8px;
+  }
+
+  .modal-inline-form .el-button,
+  :global(.playlist-sheet footer .el-button) {
+    margin-left: 0;
+    padding-block: 0;
+  }
 }
 :global(.music-dialog .el-form-item__label) {
   color: var(--el-text-color-regular);
@@ -663,11 +747,18 @@ async function download() {
   max-height: calc(100dvh - 120px);
   overflow-y: auto;
 }
-:global(.music-dialog footer) {
+:global(.music-dialog footer),
+:global(.playlist-sheet footer) {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
   margin-top: 24px;
+}
+@media (max-width: 700px) {
+  :global(.playlist-sheet .el-drawer__body footer) {
+    margin-top: 18px;
+  }
+
 }
 :global(.music-dialog.track-details-dialog) {
   padding: 16px 12px 20px;

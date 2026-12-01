@@ -120,6 +120,12 @@ button:focus-visible .cover-playback {
   .cover-playback { opacity: 1; }
 }
 
+@media (max-width: 700px) {
+  .cover:not(.cover-playback-active) .cover-playback {
+    display: none;
+  }
+}
+
 .cover-playing {
   display: flex;
   align-items: flex-end;

@@ -103,4 +103,7 @@ const emit = defineEmits<{ open: [] }>();
     flex-basis: 64px;
   }
 }
+@media (max-width: 700px) {
+  .chart-play { display: none; }
+}
 </style>

@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import {
   Menu,
+  HardDrive,
+  Timer,
+  Globe,
   Trash2,
   Tags,
   FileText,
@@ -53,6 +56,10 @@ const icons: Record<string, Component> = {
   lyrics: FileText,
   check: Check,
   music: Music2,
+  format: FileText,
+  fileSize: HardDrive,
+  duration: Timer,
+  source: Globe,
   play: Play,
   pause: Pause,
   previous: SkipBack,

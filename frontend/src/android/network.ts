@@ -4,7 +4,8 @@ import { Buffer } from 'buffer';
 const legacyCatalogHosts = new Set(["c.y.qq.com","kbangserver.kuwo.cn","nmobi.kuwo.cn","nplserver.kuwo.cn","qukudata.kuwo.cn","search.kuwo.cn","songsearch.kugou.com","wapi.kuwo.cn"]);
 
 const capacitorNetwork = registerPlugin<{
-  connectionStatus(): Promise<{ connected: boolean }>;
+  connectionStatus(): Promise<{ connected: boolean; wifi?: boolean }>;
+  download(options: AndroidDownload): Promise<{ saved: boolean; warning?: string }>;
   request(options: {
     url: string; method: string; headers: Record<string, string>;
     body?: string; limit: number; timeout?: number;
@@ -40,6 +41,19 @@ export async function loadArtworkForSampling(url: string) {
     .find(([name]) => name.toLowerCase() === "content-type")?.[1].split(";")[0].trim();
   if (!contentType || !/^image\/(jpeg|png|webp|gif|avif|bmp)$/i.test(contentType)) return "";
   return `data:${contentType};base64,${response.data}`;
+}
+
+export async function isAndroidWifi() {
+  return (await capacitorNetwork.connectionStatus().catch(() => null))?.wifi === true;
+}
+
+type AndroidDownload = {
+  path: string; filename: string; title: string; artist: string; album: string;
+  lyrics: string; coverUrl: string; embedMetadata: boolean; saveLyrics: boolean;
+};
+
+export function saveAndroidAudio(options: AndroidDownload) {
+  return capacitorNetwork.download(options);
 }
 
 export async function prepareAudio(url: string) {

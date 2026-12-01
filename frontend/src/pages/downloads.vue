@@ -531,11 +531,8 @@ onUnmounted(() => {
               ><AppIcon
                 name="heart"
                 :size="17"
-                :fill="
-                  row.track && favoriteIds.includes(row.track.id)
-                    ? 'currentColor'
-                    : 'none'
-                " /></el-button></template
+                :fill="row.track && favoriteIds.includes(row.track.id) ? 'currentColor' : 'none'"
+              /></el-button></template
         ></el-table-column>
         <el-table-column width="60" align="center" class-name="download-more-column"
           ><template #default="{ row }"

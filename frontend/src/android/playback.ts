@@ -31,7 +31,7 @@ export interface AndroidCacheSettings {
 export const androidPlayback = registerPlugin<{
   start(item: AndroidPlaybackItem & { position: number; volume: number; cacheQuality?: string; cached?: boolean }): Promise<{ started: boolean }>;
   cacheSettings(options: { limitBytes?: number; clear?: boolean }): Promise<AndroidCacheSettings>;
-  configureQueue(options: { currentId: string; tracks: unknown[]; sources: unknown[]; quality: string; mode: string; singleSource: boolean; nextId?: string }): Promise<void>;
+  configureQueue(options: { currentId: string; tracks: unknown[]; sources: unknown[]; wifiQuality: string; nonWifiQuality: string; mode: string; singleSource: boolean; nextId?: string }): Promise<void>;
   clearUpcoming(options: { currentId: string }): Promise<{ applied: boolean }>;
   append(options: { afterId: string } & AndroidPlaybackItem): Promise<{ applied: boolean }>;
   control(options: { action: "play" | "pause" | "next" | "seek" | "volume" | "repeat" | "state"; value?: number; enabled?: boolean }): Promise<AndroidPlaybackState>;

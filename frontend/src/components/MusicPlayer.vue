@@ -2,7 +2,7 @@
 import "../styles/mobile-bottom-sheet.scss";
 import { preferredVariant, trackCover, variantQualityName } from "../services/music";
 import { read as readAndroidStorage, write as writeAndroidStorage } from "../android/storage";
-import { loadArtworkForSampling } from "../android/network";
+import { isAndroidWifi, loadArtworkForSampling } from "../android/network";
 import { cachedKuwoArtwork } from "../android/artwork";
 import { useTrackArtwork } from "../stores/useTrackArtwork";
 import { androidPlayback, type AndroidPlaybackItem, type AndroidPlaybackState } from "../android/playback";
@@ -13,6 +13,8 @@ import { computed, ref, watch, nextTick, onMounted, onUnmounted } from "vue";
 import type { Track } from "../../../backend/src/contracts";
 import AppIcon from "./AppIcon.vue";
 import TrackCover from "./TrackCover.vue";
+import TrackActions from "./TrackActions.vue";
+import { navigate } from "../services/router";
 import { useAudioSpectrum } from "../stores/useAudioSpectrum";
 import { createPlaybackControl, playbackLoadingId } from "../stores/playbackControl";
 import { connectSystemMediaSession } from "../stores/systemMediaSession";
@@ -20,6 +22,8 @@ const mediaControl = createPlaybackControl();
 import {
   library,
   preferredQuality,
+  wifiQuality,
+  nonWifiQuality,
   singleSourceFallback,
   playbackFallback,
   refreshLibrary as refresh,
@@ -143,8 +147,10 @@ const { artwork, artworkError } = useTrackArtwork(() => current.value);
 const mobileNowPlaying = ref(false);
 const mobilePlayerPresented = ref(false);
 const fullLyricView = ref(false);
-const coverColors = ref<{ status: string; navigation: string }>();
-const defaultCoverColors = { status: "#25312f", navigation: "#344640" };
+const defaultCoverColors = {
+  status: "#25312f", navigation: "#344640", edgeLeft: "#344640", edgeRight: "#344640",
+};
+const coverColors = ref<CoverColors>();
 const nowPlayingColors = computed(() => coverColors.value ?? defaultCoverColors);
 
 watch(showLyrics, open => {
@@ -183,8 +189,8 @@ function readCoverColors(url: string, done: (colors?: CoverColors) => void) {
     const context = canvas.getContext("2d");
     if (!context) { done(); return; }
     context.drawImage(image, 0, 0, 24, 24);
-    const dominantColor = (y: number, height: number) => {
-      const data = context.getImageData(0, y, 24, height).data;
+    const dominantColor = (y: number, height: number, x = 0, width = 24) => {
+      const data = context.getImageData(x, y, width, height).data;
       const buckets = new Map<number, { weight: number; sum: number[] }>();
       for (let i = 0; i < data.length; i += 4) {
         const channels = [data[i], data[i + 1], data[i + 2]];
@@ -203,17 +209,21 @@ function readCoverColors(url: string, done: (colors?: CoverColors) => void) {
       return dominant?.sum.map(value => value / dominant.weight);
     };
     const main = dominantColor(0, 24) ?? [112, 112, 112];
-    const tone = (region: number[] | undefined, brightness: number) => {
-      const base = main.map((value, channel) => value * 0.7 + (region?.[channel] ?? value) * 0.3);
-      const peak = Math.max(...base, 64);
+    const tone = (region: number[] | undefined, regionalWeight: number, exposure: number, ceiling: number) => {
+      const base = main.map((value, channel) =>
+        value + ((region?.[channel] ?? value) - value) * regionalWeight,
+      );
       const luminance = base[0] * 0.21 + base[1] * 0.72 + base[2] * 0.07;
-      return "#" + base.map(value => Math.round(
-        24 + (value * 0.78 + luminance * 0.22) * brightness / peak,
-      ).toString(16).padStart(2, "0")).join("");
+      const channels = base.map(value => value * 0.92 + luminance * 0.08);
+      const scale = Math.min(exposure, ceiling / Math.max(1, ...channels));
+      return "#" + channels.map(value => Math.round(14 + value * scale)
+        .toString(16).padStart(2, "0")).join("");
     };
     done({
-      status: tone(dominantColor(0, 12), 124),
-      navigation: tone(dominantColor(12, 12), 166),
+      status: tone(dominantColor(0, 12), 0.55, 0.78, 128),
+      navigation: tone(dominantColor(12, 12), 0.72, 0.87, 148),
+      edgeLeft: tone(dominantColor(19, 5, 0, 13), 0.88, 1, 176),
+      edgeRight: tone(dominantColor(19, 5, 11, 13), 0.88, 1, 176),
     });
   };
   image.onerror = () => {
@@ -249,7 +259,7 @@ onUnmounted(() => { if (isAndroidOnline) playerBarColors.value = undefined; });
 
 function openFullLyrics() {
   fullLyricView.value = true;
-  followCurrentLyric();
+  void nextTick(() => scrollCurrentLyric(false));
 }
 
 function dismissLyrics() {
@@ -330,7 +340,7 @@ function resetCoverSwipe() {
 
 function startCoverSwipe(event: TouchEvent) {
   if (!mobileNowPlaying.value || fullLyricView.value || swipeSettling.value || event.touches.length !== 1) return;
-  if ((event.target as HTMLElement).closest(".lyric-transport, .lyric-timeline, .close-lyrics")) return;
+  if ((event.target as HTMLElement).closest(".lyric-transport, .lyric-timeline, .lyric-track-actions, .close-lyrics")) return;
   const touch = event.touches[0];
   coverSwipe = {
     x: touch.clientX,
@@ -523,7 +533,7 @@ async function syncServiceQueue() {
     const online = track.online && track.available ? findOnlineTrack(track.id) : undefined;
     return online ? [online] : [];
   });
-  await androidPlayback.configureQueue({ currentId: owner, tracks, sources: readAndroidStorage<unknown[]>('sources', []), quality: preferredQuality.value, mode: playbackMode.value, singleSource: singleSourceFallback.value, nextId: nextQueuedId });
+  await androidPlayback.configureQueue({ currentId: owner, tracks, sources: readAndroidStorage<unknown[]>('sources', []), wifiQuality: wifiQuality.value, nonWifiQuality: nonWifiQuality.value, mode: playbackMode.value, singleSource: singleSourceFallback.value, nextId: nextQueuedId });
 }
 async function prepareNext() {
   if (isAndroidOnline) return;
@@ -643,7 +653,7 @@ function applyNativeState(state: AndroidPlaybackState) {
 }
 
 if (isAndroidOnline) {
-  watch([queue, playbackMode, singleSourceFallback], () => { void refreshUpcoming(); }, { deep: true });
+  watch([queue, playbackMode, singleSourceFallback, wifiQuality, nonWifiQuality], () => { void refreshUpcoming(); }, { deep: true });
   onMounted(() => {
     const listening = androidPlayback.addListener("state", applyNativeState);
     void listening.catch(message);
@@ -785,7 +795,6 @@ let removePlaybackSaveListener: (() => void) | undefined;
 onUnmounted(() => removePlaybackSaveListener?.());
 
 const lyricContainer = ref<HTMLElement>();
-const followLyrics = ref(true);
 function scrollCurrentLyric(smooth = true) {
   const container = lyricContainer.value;
   const line = container?.querySelector<HTMLElement>('[data-active="true"]');
@@ -800,12 +809,10 @@ function scrollCurrentLyric(smooth = true) {
     (container.clientHeight - lineRect.height) / 2;
   container.scrollTo({
     top: Math.max(0, top),
-    behavior: smooth ? "smooth" : "instant",
+    behavior: smooth && !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "smooth"
+      : "instant",
   });
-}
-function followCurrentLyric() {
-  followLyrics.value = true;
-  void nextTick(() => scrollCurrentLyric());
 }
 function switchMode() {
   const modes = ["列表循环", "单曲循环", "随机播放", "顺序播放"];
@@ -834,28 +841,17 @@ const activeLine = computed(() => {
   });
   return index;
 });
+const lyricPreviewStart = computed(() =>
+  Math.max(0, Math.min(activeLine.value - 1, lyricLines.value.length - 3)),
+);
 watch(
   [activeLine, lyricText],
   () => {
-    if (showLyrics.value && followLyrics.value) scrollCurrentLyric();
-  },
-  { flush: "post" },
-);
-watch(
-  showLyrics,
-  (open) => {
-    if (open) {
-      followLyrics.value = true;
-      scrollCurrentLyric(false);
+    if (showLyrics.value && (!mobileNowPlaying.value || fullLyricView.value)) {
+      scrollCurrentLyric();
     }
   },
   { flush: "post" },
-);
-watch(
-  () => current.value?.id,
-  () => {
-    followLyrics.value = true;
-  },
 );
 function deletingTrackFile(event: Event) {
   const id = (event as CustomEvent<string>).detail;
@@ -951,7 +947,10 @@ async function play(track: Track, replace = true, retry = false, position?: numb
   resolving.value = true;
   try {
     let lyricUrl = "/tracks/" + encodeURIComponent(track.id) + "/lyrics";
-    const cacheQuality = isAndroidOnline && track.online ? quality ?? preferredQuality.value : undefined;
+    const cacheQuality = isAndroidOnline && track.online
+      ? (await isAndroidWifi() ? wifiQuality.value : nonWifiQuality.value)
+      : undefined;
+    if (request !== lyricRequest) return;
     if (cacheQuality && !retry) {
       const item = nativeItem(track, "");
       nativeId = item.id;
@@ -972,7 +971,7 @@ async function play(track: Track, replace = true, retry = false, position?: numb
       buffering.value = false;
     }
     if (track.online) {
-      const result = await requestOnlinePlayback(track, controller.signal, failedSources, retry, playbackActivityId, quality);
+      const result = await requestOnlinePlayback(track, controller.signal, failedSources, retry, playbackActivityId, cacheQuality ?? quality);
       if (request !== lyricRequest) return;
       usedSourceId = result.sourceId || "";
       playbackActivityId = result.activityId;
@@ -1061,6 +1060,19 @@ function enqueue(track: Track, asNext = false) {
   } else queue.value.push(track);
   notify(asNext ? "已设为下一首播放" : "已加入播放队列");
 }
+function runCurrentTrackAction(action: "play" | "next" | "queue" | "favorite" | "remove") {
+  const track = current.value;
+  if (!track) return;
+  if (action === "play") void play(track, false);
+  else if (action === "favorite") void favorite(track);
+  else if (action === "next" || action === "queue") enqueue(track, action === "next");
+}
+
+function navigateFromTrackAction(page: string) {
+  showLyrics.value = false;
+  navigate(page);
+}
+
 function reportPlaybackFailure() {
   if (!current.value?.online || !playbackActivityId) return;
   void api("/online/" + encodeURIComponent(current.value.id) + "/playback-failed", {
@@ -1332,7 +1344,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
     :show-close="false"
     :close-on-click-modal="false"
     append-to-body
-    @opened="followCurrentLyric"
+    @opened="scrollCurrentLyric(false)"
     @closed="finishClosingPlayer"
     :transition="mobileNowPlaying ? 'mobile-player-slide' : undefined"
     class="lyrics-dialog"
@@ -1350,6 +1362,8 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
       :style="mobileNowPlaying ? {
         '--cover-top': nowPlayingColors.status,
         '--cover-bottom': nowPlayingColors.navigation,
+        '--cover-edge-left': nowPlayingColors.edgeLeft,
+        '--cover-edge-right': nowPlayingColors.edgeRight,
       } : undefined"
       @touchstart.passive="startCoverSwipe"
       @touchmove.passive="moveCoverSwipe"
@@ -1357,7 +1371,10 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
       @touchcancel="cancelCoverSwipe"
     >
       <div v-if="mobileNowPlaying" ref="swipeBackground" class="lyric-cover-background" aria-hidden="true">
-        <img v-if="artwork && !coverColors" class="lyric-cover-ambient" :src="artwork" alt="" />
+        <div v-if="artwork && !fullLyricView" class="lyric-hero">
+          <img :src="artwork" alt="" @error="artworkError" />
+        </div>
+        <img v-else-if="artwork && !coverColors" class="lyric-cover-ambient" :src="artwork" alt="" />
       </div>
       <div
         v-if="previewTrack"
@@ -1366,15 +1383,15 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
         :style="previewColors ? {
           '--preview-top': previewColors.status,
           '--preview-bottom': previewColors.navigation,
+          '--preview-edge-left': previewColors.edgeLeft,
+          '--preview-edge-right': previewColors.edgeRight,
         } : undefined"
         aria-hidden="true"
       >
-        <img v-if="previewArtwork && !previewColors" class="lyric-cover-ambient" :src="previewArtwork" alt="" />
+        <div v-if="previewArtwork" class="lyric-hero">
+          <img :src="previewArtwork" alt="" />
+        </div>
         <div class="lyric-preview-content">
-          <div class="large-cover">
-            <img v-if="previewArtwork" :src="previewArtwork" alt="" />
-            <AppIcon v-else name="music" :size="24" />
-          </div>
           <div class="lyric-track-copy">
             <h1>{{ previewTrack.title }}</h1>
             <p>{{ previewTrack.artist }}</p>
@@ -1386,11 +1403,31 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
         :aria-label="mobileNowPlaying ? (fullLyricView ? '返回封面' : '收起播放器') : '关闭歌词'"
         @click="dismissLyrics"
       ><AppIcon v-if="mobileNowPlaying" :name="fullLyricView ? 'close' : 'collapse'" :size="26" /><span v-else>×</span></el-button>
+      <div v-if="mobileNowPlaying && current" class="lyric-track-actions">
+        <el-button
+          class="icon-button"
+          :class="{ liked: library.favorites.includes(current.id) }"
+          :aria-label="library.favorites.includes(current.id) ? '取消收藏' : '收藏当前歌曲'"
+          :aria-pressed="library.favorites.includes(current.id)"
+          @click="favorite(current)"
+          text
+        ><AppIcon name="heart" :size="22" :fill="library.favorites.includes(current.id) ? 'currentColor' : 'none'" /></el-button>
+        <TrackActions
+          :track="current"
+          :favorite="library.favorites.includes(current.id)"
+          force-sheet
+          fullscreen-player
+          :playback-duration="duration"
+          @action="runCurrentTrackAction"
+          @notify="notify"
+          @navigate="navigateFromTrackAction"
+        />
+      </div>
       <div class="lyrics-workspace">
         <div class="lyric-art">
           <div class="lyric-info">
             <div ref="swipeCard" class="lyric-swipe-card">
-              <div class="large-cover">
+              <div v-if="!mobileNowPlaying || fullLyricView" class="large-cover">
                 <img
                   v-if="artwork"
                   :src="artwork"
@@ -1408,7 +1445,23 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
                 class="lyric-preview"
                 aria-label="查看完整歌词"
                 @click="openFullLyrics"
-              >{{ lyricLines[activeLine]?.text || (lyricLines.length ? "查看歌词" : "暂无歌词") }}</button>
+              >
+                <span v-if="lyricLines.length" class="lyric-preview-viewport" aria-hidden="true">
+                  <span
+                    :key="current?.id"
+                    class="lyric-preview-lines"
+                    :style="{ transform: 'translateY(calc(-1 * var(--lyric-preview-row) * ' + lyricPreviewStart + '))' }"
+                  >
+                    <span
+                      v-for="(line, index) in lyricLines"
+                      :key="index"
+                      class="lyric-preview-line"
+                      :class="{ current: index === activeLine }"
+                    >{{ line.text || "♪" }}</span>
+                  </span>
+                </span>
+                <span v-else>暂无歌词</span>
+              </button>
             </div>
           </div>
           <div class="lyric-transport">
@@ -1444,6 +1497,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
               ><AppIcon name="next"
             /></el-button>
             <el-button
+              v-if="!mobileNowPlaying"
               class="icon-button"
               :disabled="!current"
               :class="{
@@ -1452,7 +1506,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
               aria-label="收藏当前歌曲"
               @click="current && favorite(current)"
               text
-              ><AppIcon name="heart"
+              ><AppIcon name="heart" :fill="current && library.favorites.includes(current.id) ? 'currentColor' : 'none'"
             /></el-button>
             <el-button
               v-if="mobileNowPlaying"
@@ -1480,8 +1534,6 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
           <div
             ref="lyricContainer"
             class="lyric-scroll"
-            @wheel="followLyrics = false"
-            @touchstart="followLyrics = false"
           >
             <p v-if="!lyricLines.length && !(resolving || fetchingLyrics)" class="subtle">暂无歌词</p>
             <el-button
@@ -1494,12 +1546,6 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
               >{{ line.text || "♪" }}</el-button
             >
           </div>
-          <el-button
-            v-if="!followLyrics"
-            class="follow-lyrics secondary"
-            @click="followCurrentLyric"
-            >回到当前歌词</el-button
-          >
         </div>
         <div class="lyric-timeline">
           <canvas
@@ -1615,9 +1661,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
         ><AppIcon
           name="heart"
           :size="18"
-          :fill="
-            library.favorites.includes(current.id) ? 'currentColor' : 'none'
-          "
+          :fill="library.favorites.includes(current.id) ? 'currentColor' : 'none'"
       /></el-button>
       <el-button
         class="icon-button lyrics-button"
@@ -2073,11 +2117,6 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
   }
 }
 
-.follow-lyrics {
-  position: absolute;
-  right: 10%;
-  bottom: 25px;
-}
 
 .large-cover > svg {
   width: 40%;
@@ -2300,7 +2339,6 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
   margin-bottom: 0;
   padding: 8px 16px;
   box-sizing: border-box;
-  border-bottom: 1px solid var(--day-line, var(--border));
   color: var(--day-text);
 }
 :global(.queue-drawer.mobile-bottom-sheet .el-drawer__title) {
@@ -2340,6 +2378,11 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
   border: 0;
   background: transparent;
   color: var(--day-muted);
+  opacity: 0.65;
+}
+.queue-remove:hover,
+.queue-remove:focus-visible {
+  opacity: 1;
 }
 .queue-row.el-button {
   display: flex;
@@ -2745,10 +2788,6 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
   padding: min(24dvh, 180px) 12px;
   gap: 10px;
 }
-.lyrics-workspace .follow-lyrics {
-  right: 20px;
-  bottom: 0;
-}
 .lyric-spectrum {
   grid-column: 1 / -1;
   display: block;
@@ -3007,6 +3046,16 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
   inherits: true;
   initial-value: #344640;
 }
+@property --cover-edge-left {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #344640;
+}
+@property --cover-edge-right {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #344640;
+}
 :global(.lyrics-dialog .lyrics-overlay.mobile-now-playing),
 :global(html.android .lyrics-dialog .lyrics-overlay.mobile-now-playing) {
   box-sizing: border-box;
@@ -3017,7 +3066,9 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
   --player-inset-bottom: max(env(safe-area-inset-bottom, 0px), var(--player-safe-bottom, 0px));
   --player-top: calc(58px + var(--player-inset-top));
   --player-inline: max(clamp(18px, 6vw, 32px), var(--player-safe-left, 0px), var(--player-safe-right, 0px));
-  padding: var(--player-top) var(--player-inline) calc(14px + var(--player-inset-bottom));
+  --player-hero-height: min(46dvh, 100vw);
+  --player-title-top: max(calc(var(--player-top) + 4px), calc(var(--player-hero-height) + 12px));
+  padding: var(--player-top) var(--player-inline) calc(24px + var(--player-inset-bottom));
   --day-muted: #ffffffbe;
   --day-text: #fff;
   --el-text-color-regular: #fff;
@@ -3028,12 +3079,15 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
 .lyric-cover-background,
 .lyric-swipe-preview {
   background:
-    linear-gradient(to bottom, rgb(0 0 0 / 19%), transparent 25%, transparent 69%, rgb(0 0 0 / 24%)),
-    radial-gradient(ellipse at 74% 36%, rgb(255 255 255 / 13%), transparent 66%),
-    linear-gradient(155deg, var(--cover-top) 5%, var(--cover-bottom) 100%);
+    linear-gradient(to bottom, rgb(0 0 0 / 18%), transparent 28%, transparent 72%, rgb(0 0 0 / 24%)),
+    radial-gradient(ellipse 85% 34% at 0 var(--player-hero-height), var(--cover-edge-left), transparent),
+    radial-gradient(ellipse 100% 38% at 100% var(--player-hero-height), var(--cover-edge-right), transparent),
+    linear-gradient(155deg, var(--cover-top) 8%, var(--cover-bottom) 85%);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .mobile-now-playing:not(.swipe-settling) { transition: --cover-top 300ms, --cover-bottom 300ms; }
+  .mobile-now-playing:not(.swipe-settling) {
+    transition: --cover-top 300ms, --cover-bottom 300ms, --cover-edge-left 300ms, --cover-edge-right 300ms;
+  }
 }
 .lyric-cover-ambient {
   position: absolute;
@@ -3079,6 +3133,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
 .mobile-now-playing:not(.show-full-lyrics) .lyric-info {
   align-self: stretch;
   overflow: visible;
+  padding-top: calc(var(--player-title-top) - var(--player-top));
 }
 .mobile-now-playing:not(.show-full-lyrics) { touch-action: none; }
 .lyric-swipe-card { display: contents; }
@@ -3104,9 +3159,30 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
   transform: translate3d(0, 100%, 0);
   will-change: transform;
   box-sizing: border-box;
-  padding: calc(var(--player-top) + 4px) var(--player-inline) 0;
+  padding: var(--player-title-top) var(--player-inline) 0;
   --cover-top: var(--preview-top, #25312f);
   --cover-bottom: var(--preview-bottom, #344640);
+  --cover-edge-left: var(--preview-edge-left, #344640);
+  --cover-edge-right: var(--preview-edge-right, #344640);
+}
+.lyric-hero {
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--player-hero-height);
+  mask-image: linear-gradient(to bottom, #000 0 52%, rgb(0 0 0 / 80%) 69%, transparent);
+}
+.lyric-hero img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 40%;
+}
+.lyric-hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to bottom, rgb(0 0 0 / 44%), transparent 42%);
 }
 .lyric-preview-content {
   width: min(100%, 520px);
@@ -3151,6 +3227,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
   text-overflow: ellipsis;
 }
 .lyric-preview {
+  --lyric-preview-row: clamp(24px, 3.8dvh, 32px);
   display: block;
   width: 100%;
   min-height: 44px;
@@ -3162,6 +3239,27 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
   font-size: 17px;
   font-weight: 600;
   cursor: pointer;
+}
+.lyric-preview-viewport {
+  display: block;
+  height: calc(3 * var(--lyric-preview-row));
+  overflow: hidden;
+}
+.lyric-preview-lines {
+  display: block;
+  transition: transform 360ms ease;
+}
+.lyric-preview-line {
+  display: block;
+  height: var(--lyric-preview-row);
+  line-height: var(--lyric-preview-row);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: rgb(255 255 255 / 68%);
+}
+.lyric-preview-line.current { color: #fff; }
+@media (prefers-reduced-motion: reduce) {
+  .lyric-preview-lines { transition: none; }
 }
 .mobile-now-playing .lyrics-column { grid-area: lyrics; }
 .mobile-now-playing .lyric-scroll {
@@ -3175,9 +3273,44 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
 }
 .mobile-now-playing .lyric-scroll :deep(.el-button.current) { color: #fff; }
 .mobile-now-playing .lyric-timeline { grid-area: timeline; }
+.lyric-track-actions {
+  position: absolute;
+  top: calc(8px + var(--player-inset-top));
+  right: max(14px, var(--player-safe-right, 0px));
+  z-index: 2;
+  display: flex;
+  align-items: center;
+}
+.lyric-track-actions :deep(.icon-button) {
+  width: 36px;
+  height: 44px;
+  margin: 0;
+  padding: 0;
+  color: #fff;
+}
+.lyric-track-actions :deep(.icon-button.liked) { color: var(--green); }
 .mobile-now-playing .lyric-spectrum { display: none; }
-.mobile-now-playing .lyric-progress { min-height: 32px; }
+.mobile-now-playing .lyric-progress {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 24px auto;
+  column-gap: 8px;
+  min-height: 0;
+  font-size: 12px;
+  gap:0px;
+  font-variant-numeric: tabular-nums;
+}
+.mobile-now-playing .lyric-progress > span {
+  grid-row: 2;
+  text-align: left;
+}
+.mobile-now-playing .lyric-progress > span:last-child {
+  grid-column: 2;
+  text-align: right;
+}
 .mobile-now-playing .lyric-progress :deep(.el-slider) {
+  grid-area: 1 / 1 / 2 / -1;
+  height: 24px;
   --el-slider-main-bg-color: var(--green, #43ce83);
   --el-slider-height: 6px;
   --el-slider-button-size: 10px;

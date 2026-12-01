@@ -1,7 +1,7 @@
 import { isAndroidOnline } from "../services/platform";
 import { ElMessage } from "element-plus";
 import { navigate } from "../services/router";
-import { h, ref } from "vue";
+import { h, ref, watch } from "vue";
 import type {
   LibraryState,
   Track,
@@ -18,6 +18,15 @@ export const library = ref<LibraryState>({
   scan: { running: false, scanned: 0, failed: 0, errors: [] },
 });
 export const preferredQuality = ref("320k");
+const androidQualityOptions = ["128k", "320k", "flac", "flac24bit"];
+function storedAndroidQuality(key: string, fallback: string) {
+  const value = localStorage.getItem(key);
+  const quality = ref(value && androidQualityOptions.includes(value) ? value : fallback);
+  watch(quality, next => localStorage.setItem(key, next), { flush: "sync" });
+  return quality;
+}
+export const wifiQuality = storedAndroidQuality("shiyin:wifi-quality", "flac24bit");
+export const nonWifiQuality = storedAndroidQuality("shiyin:non-wifi-quality", "128k");
 export const singleSourceFallback = ref(false);
 export const playbackFallback = ref<Track[]>();
 export const libraryLoading = ref(true);

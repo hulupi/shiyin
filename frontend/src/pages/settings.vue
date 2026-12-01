@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { readAndroidDownloadSettings, writeAndroidDownloadSettings } from "../android/downloadSettings";
 import { isAndroidOnline, isDesktop } from "../services/platform";
 defineOptions({ inheritAttrs: false });
 import { computed, onMounted, ref, watch } from "vue";
@@ -14,6 +15,8 @@ import appLogo from "../../../fpk/ICON_256.PNG?url";
 import {
   library,
   preferredQuality,
+  wifiQuality,
+  nonWifiQuality,
   singleSourceFallback,
   refreshLibrary,
   scanLibrary,
@@ -35,7 +38,7 @@ const sections = ([
   { id: "backup", label: "备份与恢复" },
   { id: "about", label: "关于" },
 ] as const).filter(section => isAndroidOnline
-  ? !["directories", "downloads", "backup", "about"].includes(section.id)
+  ? !["directories", "backup", "about"].includes(section.id)
   : section.id !== "cache");
 const detail = ref<HTMLElement>();
 const navigation = ref<HTMLElement>();
@@ -143,6 +146,11 @@ async function removeDirectory(id: string) {
   }
 }
 
+const androidQualitySettings = [
+  { label: "Wi-Fi 播放音质", quality: wifiQuality },
+  { label: "非 Wi-Fi 播放音质", quality: nonWifiQuality },
+];
+
 async function saveQuality() {
   try {
     await api("/sources/settings", {
@@ -178,7 +186,11 @@ let pendingDownloadSave = Promise.resolve();
 const latestDownloadChanges = new Map<keyof DownloadSettings, symbol>();
 
 onMounted(async () => {
-  if (isAndroidOnline) return;
+  if (isAndroidOnline) {
+    downloadSettings.value = { ...readAndroidDownloadSettings(), directory: "", autoDownloadFavorites: false,
+      autoDownloadPlayback: false, playbackDownloadPercent: 90 };
+    return;
+  }
   try {
     const saved: DownloadSettings = await api("/downloads/settings");
     savedDownloads = saved;
@@ -192,6 +204,11 @@ onMounted(async () => {
 function saveDownloadSetting<Key extends keyof DownloadSettings>(key: Key) {
   const draft = downloadSettings.value;
   if (!draft) return;
+  if (isAndroidOnline) {
+    try { writeAndroidDownloadSettings(draft); }
+    catch (error) { Object.assign(draft, readAndroidDownloadSettings()); message(error); }
+    return;
+  }
   const value = draft[key];
   const change = Symbol();
   latestDownloadChanges.set(key, change);
@@ -359,7 +376,18 @@ const musicDirectoryPlaceholder = chooseDirectory
           </p>
         </section>
         <section v-show="activeSection === 'quality'" class="settings-panel">
-          <div class="setting-row">
+          <template v-if="isAndroidOnline">
+            <div v-for="setting in androidQualitySettings" :key="setting.label" class="setting-row">
+              <strong>{{ setting.label }}</strong>
+              <el-select v-model="setting.quality.value" :aria-label="setting.label">
+                <el-option value="128k" label="128K" />
+                <el-option value="320k" label="320K" />
+                <el-option value="flac" label="FLAC" />
+                <el-option value="flac24bit" label="Hi-Res" />
+              </el-select>
+            </div>
+          </template>
+          <div v-else class="setting-row">
             <div>
               <strong>在线播放音质</strong>
             </div>
@@ -416,7 +444,7 @@ const musicDirectoryPlaceholder = chooseDirectory
             label-position="top"
             @submit.prevent="saveDownloadSetting('directory')"
           >
-            <div class="setting-row">
+            <div v-if="!isAndroidOnline" class="setting-row">
               <label for="download-directory">下载保存目录</label>
               <div class="directory-controls">
                 <el-input
@@ -469,14 +497,14 @@ const musicDirectoryPlaceholder = chooseDirectory
               </div>
               <el-switch v-model="downloadSettings.embedMetadata" @change="saveDownloadSetting('embedMetadata')" aria-label="内嵌歌词和封面" />
             </div>
-            <div class="setting-row">
+            <div v-if="!isAndroidOnline" class="setting-row">
               <div>
                 <strong>收藏时自动下载</strong>
                 <p>使用已保存的目录和音质，跳过本地已有的歌曲。</p>
               </div>
               <el-switch v-model="downloadSettings.autoDownloadFavorites" @change="saveDownloadSetting('autoDownloadFavorites')" aria-label="收藏时自动下载" />
             </div>
-            <div class="setting-row">
+            <div v-if="!isAndroidOnline" class="setting-row">
               <div>
                 <strong>完播下载</strong>
                 <p>在线歌曲实际播放达到设定比例后自动下载，拖动进度条跳过的部分不计入。</p>

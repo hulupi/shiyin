@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PlaylistDialog from "./PlaylistDialog.vue";
 import { isAndroidOnline } from "../services/platform";
 import { ref } from "vue";
 import { ElMessage } from "element-plus";
@@ -72,7 +73,7 @@ function remove(){
     <el-button v-if="removeFromPlaylist" :disabled="busy || !tracks.length" @click="removePlaylistTracks">从歌单移除</el-button>
     <el-button v-else :disabled="busy || !tracks.length" @click="choose">加入歌单</el-button>
     <el-button v-if="removeFavorites" :disabled="busy || !tracks.length" @click="remove">取消收藏</el-button>
-    <el-dialog v-model="choosing" title="加入歌单" width="min(420px, 92vw)" append-to-body>
+    <PlaylistDialog v-model="choosing" title="加入歌单" width="min(420px, 92vw)" append-to-body>
       <el-select v-model="playlistId" aria-label="选择歌单">
         <el-option v-for="item in playlists" :key="item.id" :label="item.name" :value="item.id" />
       </el-select>
@@ -82,7 +83,7 @@ function remove(){
           <el-button type="primary" :loading="busy" :disabled="!playlistId" @click="add">加入</el-button>
         </div>
       </template>
-    </el-dialog>
+    </PlaylistDialog>
   </div>
 </template>
 

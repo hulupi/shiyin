@@ -5,10 +5,19 @@
   background: var(--day-surface);
 }
 
+.playlist-sheet .el-drawer__header {
+  margin-bottom: 12px;
+  padding: 16px 16px 0;
+}
+
+.playlist-sheet .el-drawer__footer {
+  padding: 0 16px max(16px, env(safe-area-inset-bottom, 0px), var(--player-safe-bottom, 0px));
+}
+
 .mobile-bottom-sheet .el-drawer__body {
   --el-drawer-padding-primary: 0px;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 0 16px max(16px, env(safe-area-inset-bottom));
+  padding: 0 16px max(16px, env(safe-area-inset-bottom, 0px), var(--player-safe-bottom, 0px));
 }

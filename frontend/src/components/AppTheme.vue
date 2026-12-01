@@ -318,6 +318,11 @@
 }
 :global(.el-message) {
   max-width: calc(100vw - 32px);
+  margin-top: max(
+    env(safe-area-inset-top, 0px),
+    var(--safe-area-inset-top, 0px),
+    var(--player-safe-top, 0px)
+  );
 }
 :global(:root) {
   --sidebar-width: 230px;

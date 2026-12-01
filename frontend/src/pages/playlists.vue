@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PlaylistDialog from "../components/PlaylistDialog.vue";
 import { isAndroidOnline } from "../services/platform";
 import { ElMessageBox } from "element-plus";
 import ListSkeleton from "../components/ListSkeleton.vue";
@@ -252,7 +253,7 @@ onUnmounted(() => controller?.abort());
             <AppIcon name="plus" :size="16" />新建歌单
           </el-button>
         </div>
-        <el-dialog
+        <PlaylistDialog
           v-model="createOpen"
           title="新建歌单"
           width="min(420px, 92vw)"
@@ -281,7 +282,7 @@ onUnmounted(() => controller?.abort());
               >创建</el-button>
             </div>
           </el-form>
-        </el-dialog>
+        </PlaylistDialog>
         <div v-if="directoryError" class="page-state" role="alert">
           <p>{{ directoryError }}</p>
           <el-button @click="load">重试</el-button>

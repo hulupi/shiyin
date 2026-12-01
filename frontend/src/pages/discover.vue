@@ -1015,4 +1015,7 @@ onUnmounted(() => {
     font-size: 12px;
   }
 }
+@media (max-width: 700px) {
+  .chart-play { display: none; }
+}
 </style>

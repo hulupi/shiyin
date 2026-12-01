@@ -1,10 +1,16 @@
 package app.shiyin.music;
 
+import android.content.Context;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.security.NetworkSecurityPolicy;
 import android.util.Base64;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -12,7 +18,11 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.File;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
 import java.net.InetAddress;
 import java.net.Proxy;
 import java.net.UnknownHostException;
@@ -122,11 +132,21 @@ public final class ShiyinNetwork extends Plugin {
         throw new IOException("重定向次数过多");
     }
 
+    private static NetworkCapabilities activeCapabilities(Context context) {
+        ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+        return manager.getNetworkCapabilities(manager.getActiveNetwork());
+    }
+
+    static boolean isWifi(Context context) {
+        NetworkCapabilities capabilities = activeCapabilities(context);
+        return capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+    }
+
     @PluginMethod
     public void connectionStatus(PluginCall call) {
-        ConnectivityManager manager = getContext().getSystemService(ConnectivityManager.class);
-        NetworkCapabilities capabilities = manager.getNetworkCapabilities(manager.getActiveNetwork());
+        NetworkCapabilities capabilities = activeCapabilities(getContext());
         JSObject result = new JSObject();
+        result.put("wifi", capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI));
         result.put("connected", capabilities != null
             && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET));
         call.resolve(result);
@@ -180,6 +200,181 @@ public final class ShiyinNetwork extends Plugin {
                 call.reject("在线请求失败，请检查网络或稍后重试");
             }
         });
+    }
+
+    @PluginMethod
+    public void download(PluginCall call) {
+        String filename = call.getString("filename", "music.mp3");
+        boolean flac = filename.endsWith(".flac");
+        if (filename.trim().isEmpty() || filename.contains("/") || filename.contains("\\")
+                || (!flac && !filename.endsWith(".mp3"))) {
+            call.reject("无效的歌曲文件名");
+            return;
+        }
+        IO.execute(() -> {
+            File temporary = null;
+            try {
+                String lyrics = call.getString("lyrics", "").trim();
+                boolean embed = call.getBoolean("embedMetadata", true);
+                boolean saveLyrics = call.getBoolean("saveLyrics", true);
+                String coverUrl = call.getString("coverUrl", "");
+                Uri source = mediaUri(call.getString("path", ""));
+                Request request = new Request.Builder().url(source.toString())
+                    .header("User-Agent", "Mozilla/5.0").build();
+                temporary = File.createTempFile("music-", ".part", getContext().getCacheDir());
+                try (Response response = MEDIA.newCall(request).execute()) {
+                    if (response.code() != 200 || !isAudio(response)) throw new IOException("Invalid audio response");
+                    try (InputStream input = response.body().byteStream();
+                         OutputStream output = new java.io.FileOutputStream(temporary)) {
+                        if (copy(input, output) == 0) throw new IOException("Empty audio response");
+                    }
+                }
+
+                String warning = "";
+                ShiyinDownloadTags.Cover cover = null;
+                if (embed && !coverUrl.isEmpty()) {
+                    try { cover = downloadCover(coverUrl); }
+                    catch (IOException | RuntimeException error) { warning = "封面获取失败"; }
+                }
+                if (embed && coverUrl.isEmpty()) warning = "未获取到封面";
+                if ((saveLyrics || embed) && lyrics.isEmpty()) warning = appendWarning(warning, "未获取到歌词");
+
+                String actualName;
+                boolean hasLyrics = false;
+                try (RandomAccessFile input = new RandomAccessFile(temporary, "r")) {
+                    ShiyinDownloadTags.Header header = new ShiyinDownloadTags.Header(new byte[0], 0, false);
+                    if (embed || (saveLyrics && !lyrics.isEmpty())) {
+                        String title = call.getString("title", "");
+                        String artist = call.getString("artist", "");
+                        String album = call.getString("album", "");
+                        try {
+                            header = flac
+                                ? ShiyinDownloadTags.flac(input, embed, title, artist, album, lyrics, cover)
+                                : ShiyinDownloadTags.mp3(input, embed, title, artist, album, lyrics, cover);
+                        } catch (IOException error) {
+                            if (embed) warning = appendWarning(warning, "标签写入失败，已保留原音频");
+                        }
+                    }
+                    hasLyrics = header.hasLyrics;
+                    input.seek(header.offset);
+                    byte[] headerBytes = header.bytes;
+                    actualName = publishDownload(filename, flac ? "audio/flac" : "audio/mpeg", true, output -> {
+                        output.write(headerBytes);
+                        byte[] buffer = new byte[32768];
+                        int count;
+                        while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                    });
+                }
+
+                if (saveLyrics && !lyrics.isEmpty() && !hasLyrics) {
+                    String sidecar = actualName.substring(0, actualName.lastIndexOf('.')) + ".lrc";
+                    try {
+                        publishDownload(sidecar, "application/octet-stream", false,
+                            output -> output.write((lyrics + "\n").getBytes(StandardCharsets.UTF_8)));
+                    } catch (IOException | RuntimeException error) {
+                        warning = appendWarning(warning, "同名 LRC 保存失败");
+                    }
+                }
+                call.resolve(new JSObject().put("saved", true).put("warning", warning));
+            } catch (IOException | RuntimeException error) {
+                call.reject("下载失败，请检查网络和手机存储空间后重试");
+            } finally {
+                if (temporary != null) temporary.delete();
+            }
+        });
+    }
+
+    private static String appendWarning(String warning, String next) {
+        return warning.isEmpty() ? next : warning + "，" + next;
+    }
+
+    private static long copy(InputStream input, OutputStream output) throws IOException {
+        byte[] buffer = new byte[32768];
+        long total = 0;
+        int count;
+        while ((count = input.read(buffer)) != -1) {
+            output.write(buffer, 0, count);
+            total += count;
+        }
+        return total;
+    }
+
+    private static ShiyinDownloadTags.Cover downloadCover(String url) throws IOException {
+        Request request = new Request.Builder().url(publicUrl(url, false))
+            .header("User-Agent", "Mozilla/5.0").build();
+        try (Response response = HTTPS.newCall(request).execute()) {
+            if (!response.isSuccessful() || response.body() == null) throw new IOException("Unavailable cover");
+            try (InputStream input = response.body().byteStream()) {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (bytes.size() + count > MAX_BYTES) throw new IOException("Cover too large");
+                    bytes.write(buffer, 0, count);
+                }
+                return new ShiyinDownloadTags.Cover(bytes.toByteArray());
+            }
+        }
+    }
+
+    private interface DownloadWriter {
+        void write(OutputStream output) throws IOException;
+    }
+
+    private String publishDownload(String filename, String mime, boolean allowRename, DownloadWriter writer) throws IOException {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return publishLegacyDownload(filename, allowRename, writer);
+        }
+        ContentResolver resolver = getContext().getContentResolver();
+        ContentValues metadata = new ContentValues();
+        metadata.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
+        metadata.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+        metadata.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/拾音");
+        metadata.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri destination = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, metadata);
+        if (destination == null) throw new IOException("Cannot create download");
+        boolean published = false;
+        try {
+            String name;
+            try (android.database.Cursor cursor = resolver.query(destination,
+                    new String[]{MediaStore.MediaColumns.DISPLAY_NAME}, null, null, null)) {
+                if (cursor == null || !cursor.moveToFirst()) throw new IOException("Cannot read download name");
+                name = cursor.getString(0);
+            }
+            if (!allowRename && !filename.equals(name)) throw new IOException("Sidecar name already exists");
+            try (OutputStream output = resolver.openOutputStream(destination, "w")) {
+                if (output == null) throw new IOException("Cannot open destination");
+                writer.write(output);
+            }
+            ContentValues complete = new ContentValues();
+            complete.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            if (resolver.update(destination, complete, null, null) != 1) throw new IOException("Cannot publish download");
+            published = true;
+            return name;
+        } finally {
+            if (!published) {
+                try { resolver.delete(destination, null, null); } catch (RuntimeException ignored) { }
+            }
+        }
+    }
+
+    private synchronized String publishLegacyDownload(String filename, boolean allowRename, DownloadWriter writer) throws IOException {
+        File directory = getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+        if (directory == null) throw new IOException("Storage unavailable");
+        File temporary = File.createTempFile("music-", ".part", directory);
+        try {
+            try (OutputStream output = new java.io.FileOutputStream(temporary)) { writer.write(output); }
+            File destination = new File(directory, filename);
+            int extension = filename.lastIndexOf('.');
+            for (int index = 1; destination.exists(); index++) {
+                if (!allowRename) throw new IOException("Sidecar name already exists");
+                destination = new File(directory, filename.substring(0, extension) + " (" + index + ")" + filename.substring(extension));
+            }
+            if (!temporary.renameTo(destination)) throw new IOException("Cannot publish download");
+            return destination.getName();
+        } finally {
+            temporary.delete();
+        }
     }
 
     @PluginMethod

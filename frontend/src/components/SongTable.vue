@@ -299,7 +299,7 @@ function clock(seconds: number) {
           :title="selecting ? '退出多选' : '开启多选'"
           @click="toggleSelection"
         >
-          <AppIcon v-if="selecting" name="check" :size="17" />
+          <AppIcon v-if="selecting" name="close" :size="17" />
           <svg
             v-else
             width="18"

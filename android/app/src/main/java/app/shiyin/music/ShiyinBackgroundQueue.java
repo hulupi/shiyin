@@ -37,6 +37,8 @@ final class ShiyinBackgroundQueue {
     private boolean ready, busy, closed;
     private int token, attempts, skipped;
     private JSONObject requested;
+    private String requestedQuality;
+    private String preparedQuality;
     private boolean replacing, playAfterSkip;
     private long resumePosition;
     private String lastTrackId;
@@ -44,6 +46,7 @@ final class ShiyinBackgroundQueue {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (closed) return;
+            refreshPreparedQuality();
             long duration = player.getDuration();
             if (player.getPlayWhenReady() && player.getPlaybackState() == Player.STATE_READY
                     && duration > 0 && duration - player.getCurrentPosition() < 30000) prefetch();
@@ -168,6 +171,7 @@ final class ShiyinBackgroundQueue {
     }
 
     private void skip(boolean manual) {
+        refreshPreparedQuality();
         String id = currentId();
         if (manual && "单曲循环".equals(config.optString("mode")) && player.hasNextMediaItem()) {
             int index = player.getNextMediaItemIndex();
@@ -228,7 +232,8 @@ final class ShiyinBackgroundQueue {
         workLock.acquire(65000);
         busy = true;
         int requestToken = ++token;
-        String cached = audioCache.findComplete(track.optString("id"), quality());
+        requestedQuality = quality();
+        String cached = audioCache.findComplete(track.optString("id"), requestedQuality);
         if (cached != null) {
             main.post(() -> complete(requestToken, "", "", cached));
             return;
@@ -239,11 +244,24 @@ final class ShiyinBackgroundQueue {
         }, 60000);
     }
 
-    private String quality() { return config.optString("quality", "320k"); }
+    private String quality() {
+        return ShiyinNetwork.isWifi(host.getContext())
+            ? config.optString("wifiQuality", "flac24bit") : config.optString("nonWifiQuality", "128k");
+    }
+
+    private void refreshPreparedQuality() {
+        if (!player.hasNextMediaItem() || preparedQuality == null || preparedQuality.equals(quality())) return;
+        int index = player.getNextMediaItemIndex();
+        Bundle extras = player.getMediaItemAt(index).mediaMetadata.extras;
+        String nextId = extras == null ? "" : extras.getString(ShiyinPlaybackService.TRACK_ID, "");
+        player.removeMediaItem(index);
+        preparedQuality = null;
+        if (!nextId.isEmpty() && forcedId.isEmpty()) forcedId = nextId;
+    }
 
     private void dispatch(int requestToken) {
         host.evaluateJavascript("globalThis.shiyinResolve(" + requestToken + "," + requested.toString()
-            + "," + JSONObject.quote(quality()) + ")", null);
+            + "," + JSONObject.quote(requestedQuality) + ")", null);
     }
 
     @JavascriptInterface public void resolved(int requestToken, String result, String error) {
@@ -260,11 +278,15 @@ final class ShiyinBackgroundQueue {
         if (requestToken != token || !busy) return;
         busy = false;
         if (workLock.isHeld()) workLock.release();
+        if (!requestedQuality.equals(quality())) {
+            resolve(requested, replacing);
+            return;
+        }
         try {
             if (!error.isEmpty()) throw new Exception(error);
             Uri uri = cached == null ? ShiyinNetwork.mediaUri(new JSONObject(result).getString("audioUrl"))
                 : ShiyinAudioCache.OFFLINE_URI;
-            String key = cached == null ? ShiyinAudioCache.streamKey(requested.optString("id"), quality(), uri) : cached;
+            String key = cached == null ? ShiyinAudioCache.streamKey(requested.optString("id"), requestedQuality, uri) : cached;
             Bundle extras = new Bundle();
             extras.putString(ShiyinPlaybackService.TRACK_ID, requested.optString("id"));
             extras.putString(ShiyinPlaybackService.QUEUE_OWNER, config.optString("currentId"));
@@ -278,6 +300,7 @@ final class ShiyinBackgroundQueue {
             if (replacing) { player.setMediaItem(item, resumePosition); player.prepare(); }
             else {
                 boolean ended = player.getPlaybackState() == Player.STATE_ENDED;
+                preparedQuality = requestedQuality;
                 player.addMediaItem(item);
                 if (ended && player.hasNextMediaItem()) { player.seekToNextMediaItem(); player.prepare(); }
             }
