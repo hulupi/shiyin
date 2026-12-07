@@ -143,6 +143,11 @@ let prefetchController: AbortController | undefined;
 const preparedTracks: { item: AndroidPlaybackItem; track: Track; result: OnlinePlayback }[] = [];
 let clearingUpcoming = false;
 const { artwork, artworkError } = useTrackArtwork(() => current.value);
+watch(artwork, (url) => {
+  if (isAndroidOnline && nativeId && url) {
+    void androidPlayback.updateArtwork({ id: nativeId, artwork: url }).catch(message);
+  }
+});
 
 const mobileNowPlaying = ref(false);
 const mobilePlayerPresented = ref(false);
@@ -468,7 +473,8 @@ interface OnlinePlayback {
 function nativeItem(track: Track, path: string): AndroidPlaybackItem {
   return {
     id: crypto.randomUUID(), trackId: track.id, path, title: track.title, artist: track.artist,
-    album: track.album, artwork: cachedKuwoArtwork(track.id) || trackCover(track) || undefined,
+    album: track.album, artwork: (current.value?.id === track.id ? artwork.value : undefined)
+      || cachedKuwoArtwork(track.id) || trackCover(track) || undefined,
   };
 }
 

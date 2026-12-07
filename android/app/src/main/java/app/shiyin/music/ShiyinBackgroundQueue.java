@@ -39,7 +39,7 @@ final class ShiyinBackgroundQueue {
     private JSONObject requested;
     private String requestedQuality;
     private String preparedQuality;
-    private boolean replacing, playAfterSkip;
+    private boolean replacing, playAfterSkip, resolvingPrevious;
     private long resumePosition;
     private String lastTrackId;
     private String forcedId;
@@ -139,14 +139,31 @@ final class ShiyinBackgroundQueue {
                 if (tracks.optJSONObject(i).optString("id").equals(forced)) return tracks.optJSONObject(i);
             }
         }
-        int index = -1;
-        for (int i = 0; i < tracks.length(); i++) {
-            if (tracks.optJSONObject(i).optString("id").equals(after)) { index = i; break; }
-        }
         String mode = config.optString("mode");
         if (manual && "单曲循环".equals(mode)) mode = "列表循环";
-        int next = ShiyinQueueOrder.next(index, tracks.length(), mode, new java.util.Random());
+        int next = ShiyinQueueOrder.next(trackIndex(after), tracks.length(), mode, new java.util.Random());
         return next < 0 ? null : tracks.optJSONObject(next);
+    }
+
+    private int trackIndex(String id) {
+        for (int i = 0; i < tracks.length(); i++) {
+            if (tracks.optJSONObject(i).optString("id").equals(id)) return i;
+        }
+        return -1;
+    }
+
+    boolean canSkipPrevious() {
+        return !closed && tracks.length() > 1 && trackIndex(currentId()) >= 0;
+    }
+
+    void skipPrevious() {
+        if (!canSkipPrevious() || resolvingPrevious) return;
+        int index = ShiyinQueueOrder.previous(trackIndex(currentId()), tracks.length(),
+            config.optString("mode"), new java.util.Random());
+        cancel();
+        resolvingPrevious = true;
+        playAfterSkip = true;
+        resolve(tracks.optJSONObject(index), true);
     }
 
     void prefetch() {
@@ -171,6 +188,7 @@ final class ShiyinBackgroundQueue {
     }
 
     private void skip(boolean manual) {
+        if (resolvingPrevious) cancel();
         refreshPreparedQuality();
         String id = currentId();
         if (manual && "单曲循环".equals(config.optString("mode")) && player.hasNextMediaItem()) {
@@ -222,7 +240,7 @@ final class ShiyinBackgroundQueue {
         else skip(false);
     }
 
-    private void cancel() { token++; busy = false; playAfterSkip = false; if (workLock.isHeld()) workLock.release(); }
+    private void cancel() { token++; busy = false; playAfterSkip = false; resolvingPrevious = false; if (workLock.isHeld()) workLock.release(); }
 
     private void resolve(JSONObject track, boolean replace) {
         if (closed) return;
@@ -290,13 +308,16 @@ final class ShiyinBackgroundQueue {
             Bundle extras = new Bundle();
             extras.putString(ShiyinPlaybackService.TRACK_ID, requested.optString("id"));
             extras.putString(ShiyinPlaybackService.QUEUE_OWNER, config.optString("currentId"));
+            MediaMetadata.Builder metadata = new MediaMetadata.Builder().setTitle(requested.optString("title"))
+                .setArtist(requested.optString("artist")).setAlbumTitle(requested.optString("album"))
+                .setExtras(extras);
+            ShiyinPlayback.setArtwork(metadata, requested.optString("image"));
             MediaItem item = new MediaItem.Builder().setMediaId(UUID.randomUUID().toString())
                 .setUri(uri).setCustomCacheKey(key)
-                .setMediaMetadata(new MediaMetadata.Builder().setTitle(requested.optString("title"))
-                    .setArtist(requested.optString("artist")).setAlbumTitle(requested.optString("album"))
-                    .setExtras(extras).build()).build();
+                .setMediaMetadata(metadata.build()).build();
             boolean wanted = player.getPlayWhenReady() || playAfterSkip;
             playAfterSkip = false;
+            resolvingPrevious = false;
             if (replacing) { player.setMediaItem(item, resumePosition); player.prepare(); }
             else {
                 boolean ended = player.getPlaybackState() == Player.STATE_ENDED;
@@ -308,6 +329,10 @@ final class ShiyinBackgroundQueue {
             Log.i("ShiyinPlayback", "Background source ready: " + requested.optString("id"));
         } catch (Exception failure) {
             Log.w("ShiyinPlayback", "Background resolve failed: " + requested.optString("id") + ": " + failure.getMessage());
+            if (resolvingPrevious) {
+                cancel();
+                return;
+            }
             if (++skipped < tracks.length()) {
                 JSONObject next = nextTrack(requested.optString("id"), true, true);
                 if (next != null) {

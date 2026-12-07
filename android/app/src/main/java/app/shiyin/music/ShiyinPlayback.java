@@ -84,9 +84,31 @@ public final class ShiyinPlayback extends Plugin {
             .setTitle(call.getString("title", "")).setArtist(call.getString("artist", ""))
             .setAlbumTitle(call.getString("album", ""));
         String artwork = call.getString("artwork", "");
-        if (artwork.startsWith("https://")) metadata.setArtworkUri(Uri.parse(artwork));
+        setArtwork(metadata, artwork);
         return new MediaItem.Builder().setUri(uri).setCustomCacheKey(key).setMediaId(call.getString("id", ""))
             .setMediaMetadata(metadata.build()).build();
+    }
+
+    static void setArtwork(MediaMetadata.Builder metadata, String artwork) {
+        if (artwork.startsWith("https://") || artwork.startsWith("http://")) {
+            metadata.setArtworkUri(Uri.parse(artwork));
+        }
+    }
+
+    @PluginMethod public void updateArtwork(PluginCall call) {
+        withPlayer(call, player -> {
+            MediaItem current = player.getCurrentMediaItem();
+            if (current != null && current.mediaId.equals(call.getString("id", ""))) {
+                MediaMetadata.Builder metadata = current.mediaMetadata.buildUpon();
+                setArtwork(metadata, call.getString("artwork", ""));
+                MediaMetadata updated = metadata.build();
+                if (!updated.equals(current.mediaMetadata)) {
+                    player.replaceMediaItem(player.getCurrentMediaItemIndex(),
+                        current.buildUpon().setMediaMetadata(updated).build());
+                }
+            }
+            call.resolve();
+        });
     }
 
     @PluginMethod public void start(PluginCall call) {

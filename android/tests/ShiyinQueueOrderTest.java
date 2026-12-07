@@ -13,7 +13,8 @@ public class ShiyinQueueOrderTest {
         loopContinuesAcrossManyPasses();
         repeatKeepsCurrentTrack();
         randomAvoidsImmediateRepeatAndHandlesSingleTrack();
-        System.out.println("Queue tests passed (4 scenarios, 2000 transitions)");
+        previousFollowsManualPlaybackMode();
+        System.out.println("Queue tests passed");
     }
     public static void emptyAndExhaustedSequentialQueuesStop() {
         assertEquals(-1, ShiyinQueueOrder.next(0, 0, "列表循环", new Random(1)));
@@ -28,6 +29,16 @@ public class ShiyinQueueOrderTest {
     }
     public static void repeatKeepsCurrentTrack() {
         assertEquals(4, ShiyinQueueOrder.next(4, 10, "单曲循环", new Random(1)));
+    }
+    private static void previousFollowsManualPlaybackMode() {
+        Random random = new Random(42);
+        assertEquals(-1, ShiyinQueueOrder.previous(0, 0, "列表循环", random));
+        assertEquals(-1, ShiyinQueueOrder.previous(0, 1, "列表循环", random));
+        assertEquals(-1, ShiyinQueueOrder.previous(-1, 3, "列表循环", random));
+        assertEquals(2, ShiyinQueueOrder.previous(0, 3, "列表循环", random));
+        assertEquals(0, ShiyinQueueOrder.previous(1, 3, "顺序播放", random));
+        assertEquals(1, ShiyinQueueOrder.previous(2, 3, "单曲循环", random));
+        assertNotEquals(1, ShiyinQueueOrder.previous(1, 3, "随机播放", random));
     }
     public static void randomAvoidsImmediateRepeatAndHandlesSingleTrack() {
         Random random = new Random(42);

@@ -14,11 +14,13 @@ import androidx.media3.common.Player;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.datasource.DataSourceBitmapLoader;
 import androidx.media3.datasource.cache.CacheDataSource;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.session.CommandButton;
+import androidx.media3.session.CacheBitmapLoader;
 import androidx.media3.session.MediaSession;
 import androidx.media3.session.MediaSessionService;
 import androidx.media3.session.SessionCommand;
@@ -71,14 +73,23 @@ public final class ShiyinPlaybackService extends MediaSessionService {
 
         @Override protected State getState() {
             State state = super.getState();
-            if (backgroundQueue == null || !backgroundQueue.canSkip()) return state;
-            return state.buildUpon().setAvailableCommands(state.availableCommands.buildUpon()
-                .add(COMMAND_SEEK_TO_NEXT)
-                .add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                .build()).build();
+            if (backgroundQueue == null) return state;
+            Player.Commands.Builder commands = state.availableCommands.buildUpon();
+            if (backgroundQueue.canSkip()) {
+                commands.add(COMMAND_SEEK_TO_NEXT).add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM);
+            }
+            if (backgroundQueue.canSkipPrevious()) {
+                commands.add(COMMAND_SEEK_TO_PREVIOUS).add(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM);
+            }
+            return state.buildUpon().setAvailableCommands(commands.build()).build();
         }
 
         @Override protected ListenableFuture<?> handleSeek(int mediaItemIndex, long positionMs, int seekCommand) {
+            if ((seekCommand == COMMAND_SEEK_TO_PREVIOUS || seekCommand == COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                    && backgroundQueue != null && backgroundQueue.canSkipPrevious()) {
+                backgroundQueue.skipPrevious();
+                return Futures.immediateVoidFuture();
+            }
             if ((seekCommand == COMMAND_SEEK_TO_NEXT || seekCommand == COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
                     && backgroundQueue != null && backgroundQueue.canSkip()) {
                 backgroundQueue.skip();
@@ -159,7 +170,10 @@ public final class ShiyinPlaybackService extends MediaSessionService {
         PendingIntent activity = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         sessionPlayer = new SessionPlayer(player);
+        DataSourceBitmapLoader artworkLoader = new DataSourceBitmapLoader(
+            DataSourceBitmapLoader.DEFAULT_EXECUTOR_SERVICE.get(), network, null, 256);
         session = new MediaSession.Builder(this, sessionPlayer).setSessionActivity(activity)
+            .setBitmapLoader(new CacheBitmapLoader(artworkLoader))
             .setCallback(new MediaSession.Callback() {
                 @Override public MediaSession.ConnectionResult onConnect(
                     MediaSession mediaSession, MediaSession.ControllerInfo controller) {
