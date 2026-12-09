@@ -9,6 +9,11 @@ let tray;
 let quitting = false;
 const isMac = process.platform === 'darwin';
 
+if (process.platform === 'win32') {
+  // Match the app ID used by the Windows installer and its shortcuts.
+  app.setAppUserModelId('com.shiyin.desktop');
+}
+
 function showPlayer() {
   if (!player || player.isDestroyed()) return;
   if (player.isMinimized()) player.restore();
@@ -64,7 +69,10 @@ async function start() {
     ...(isMac ? {
       titleBarStyle: 'hidden',
       trafficLightPosition: { x: 10, y: 6 },
-    } : { frame: false }),
+    } : {
+      frame: false,
+      icon: path.join(runtime, 'tray.png'),
+    }),
     autoHideMenuBar: true,
     webPreferences: {
       sandbox: true,

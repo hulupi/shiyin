@@ -90,6 +90,7 @@ if (isAndroidOnline) {
 }
 const mobileViewport = window.matchMedia("(max-width: 700px)");
 const isMobile = ref(mobileViewport.matches);
+provide("isMobileViewport", isMobile);
 function updateViewport() {
   isMobile.value = mobileViewport.matches;
   mobileMenuOpen.value = false;
@@ -302,7 +303,7 @@ onUnmounted(() => {
   .app-shell {
     grid-template-rows: 56px minmax(0, 1fr) auto;
     column-gap: 4px;
-    padding: 0 12px 12px 0;
+    padding: 12px 12px 12px 0;
     box-sizing: border-box;
     background: var(--desktop-shell-background);
   }

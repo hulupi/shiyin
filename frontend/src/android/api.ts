@@ -1,4 +1,5 @@
 import { qqHotSearch } from '../../../backend/src/modules/catalog/hot-search';
+import { sameFavoriteSong, uniqueFavoriteIds } from '../../../backend/src/song-favorites';
 import { chartTracks, listCharts } from '../../../backend/src/modules/catalog/charts';
 import { collectDiscoverTracks, discoverFilters, discoverPlaylists, discoverTracks, mobileKugouPlaylists, searchPlaylists } from '../../../backend/src/modules/catalog/discover';
 import { albumPlatforms, albumTracks, searchAlbums, validAlbumId } from '../../../backend/src/modules/catalog/albums';
@@ -211,7 +212,7 @@ export async function requestAndroidApi(path: string, init: RequestInit) {
   switch (resource) {
     case 'library':
       return { directories: [], tracks: [], onlineTracks: Object.values(onlineTracks).map(publicOnlineTrack),
-        favorites: await getAndroidFavorites(), history: readHistory(),
+        favorites: uniqueFavoriteIds(await getAndroidFavorites(), id => onlineTracks[id]), history: readHistory(),
         scan: { running: false, scanned: 0, failed: 0, errors: [] } };
     case 'home': {
       const [chartResult, playlistResult] = await Promise.allSettled([
@@ -289,9 +290,22 @@ export async function requestAndroidApi(path: string, init: RequestInit) {
       if (action === 'details') return publicOnlineTrack(await enrichOnlineTrack(getOnlineTrack(id), signal));
       break;
     case 'favorites': {
-      if (id === 'remove-batch') return changeAndroidFavorites({ removeIds: body.trackIds });
-      await saveOnlineTrack(getOnlineTrack(id));
-      const favorites = await changeAndroidFavorites({ toggleId: id });
+      if (id === 'remove-batch') {
+        const selected = new Set<string>(body.trackIds);
+        const songs = [...selected].map(trackId => onlineTracks[trackId]).filter(Boolean);
+        const ids = await getAndroidFavorites();
+        const removeIds = ids.filter(trackId => selected.has(trackId) ||
+          (onlineTracks[trackId] && songs.some(song => sameFavoriteSong(song, onlineTracks[trackId]))));
+        const updated = await changeAndroidFavorites({ removeIds });
+        return uniqueFavoriteIds(updated, trackId => onlineTracks[trackId]);
+      }
+      const track = getOnlineTrack(id);
+      await saveOnlineTrack(track);
+      const ids = await getAndroidFavorites();
+      const matching = ids.filter(savedId => savedId === id ||
+        (onlineTracks[savedId] && sameFavoriteSong(onlineTracks[savedId], track)));
+      const updated = await changeAndroidFavorites(matching.length ? { removeIds: matching } : { toggleId: id });
+      const favorites = uniqueFavoriteIds(updated, savedId => onlineTracks[savedId]);
       return query.has('feedback') ? { favorites } : favorites;
     }
     case 'history': {

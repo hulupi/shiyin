@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, ref, shallowRef } from "vue";
 
 import { isAndroidOnline } from "./platform";
 
@@ -44,7 +44,9 @@ function readRoute() {
   };
 }
 export const route = ref(readRoute());
-export const canGoBack = ref(false);
+const canGoBackInHistory = ref(false);
+export const searchDetailBack = shallowRef<() => void>();
+export const canGoBack = computed(() => Boolean(searchDetailBack.value) || canGoBackInHistory.value);
 const rememberedPages = new Set(["榜单", "发现歌单", "我的歌单"]);
 const lastRoutes = new Map<string, ReturnType<typeof readRoute>>();
 
@@ -57,7 +59,7 @@ function directoryRoute(detail: ReturnType<typeof readRoute>) {
 
 function syncRoute() {
   const next = readRoute();
-  canGoBack.value = !isAndroidOnline && Boolean(window.history.state?.shiyinRouteBack || next.id);
+  canGoBackInHistory.value = !isAndroidOnline && Boolean(window.history.state?.shiyinRouteBack || next.id);
   if (rememberedPages.has(next.page)) {
     const rememberDirectory = isAndroidOnline || next.page === "榜单" || next.page === "发现歌单";
     lastRoutes.set(next.page, rememberDirectory && next.id ? directoryRoute(next) : next);
@@ -94,7 +96,11 @@ export function navigate(
 }
 
 export function goBack() {
-  if (!canGoBack.value) return false;
+  if (searchDetailBack.value) {
+    searchDetailBack.value();
+    return true;
+  }
+  if (!canGoBackInHistory.value) return false;
   if (window.history.state?.shiyinRouteBack) {
     window.history.back();
   } else {

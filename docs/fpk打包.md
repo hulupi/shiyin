@@ -26,7 +26,7 @@ npm run package:fpk
 
 脚本构建带网关前缀的前端，将后端 TypeScript 转译为 JavaScript，在独立 staging 目录用锁文件安装后端运行依赖，并调用官方 `fnpack build`。安装包不包含开发数据、私有音源、凭据或开发环境配置。运行不依赖 tsx。
 
-安装包输出到 fpk/shiyin-0.1.12-all.fpk。打包在系统临时目录中进行，成功后会清理本次暂存目录。安装包和 fnOS 桌面入口均使用拾音图标，源文件位于 fpk 及其 app/ui/images 子目录。
+安装包输出到 fpk/shiyin-0.1.13-all.fpk。打包在系统临时目录中进行，成功后会清理本次暂存目录。安装包和 fnOS 桌面入口均使用拾音图标，源文件位于 fpk 及其 app/ui/images 子目录。
 
 ## 安装与验证
 

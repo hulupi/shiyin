@@ -12,6 +12,9 @@ import { clearLocalBindings, onlineRouter, onlineTracks, publicOnlineTrack, getO
 import { discoverRouter } from './modules/catalog/discover-routes.js';
 import { backupRouter } from './modules/backup.js';
 import { chartsRouter } from './modules/catalog/charts-routes.js';
+import { sameFavoriteSong, uniqueFavoriteIds } from './song-favorites.js';
+import { saveIds } from './db/database.js';
+const favoriteSong = (id: string) => onlineTracks[id] ?? state.tracks.find(track => track.id === id);
 const gatewayPrefix = process.env.SHIYIN_GATEWAY_PREFIX || '';
 const socketPath = process.env.SHIYIN_SOCKET_PATH;
 if (process.env.NODE_ENV === 'production' && (!socketPath || gatewayPrefix !== '/app/shiyin')) throw Error('Production requires the fnOS gateway and Unix Socket');
@@ -60,6 +63,11 @@ app.use('/api', chartsRouter);
 app.use('/api', discoverRouter);
 app.use('/api', downloadRouter);
 app.get('/api/library', (req,res) => {
+  const unique = uniqueFavoriteIds(state.favorites, favoriteSong);
+  if (unique.length !== state.favorites.length) {
+    saveIds('favorites', unique);
+    state.favorites = unique;
+  }
   const onlineTracksList = Object.values(onlineTracks).map(publicOnlineTrack);
   if (req.query.onlineOnly !== '1') return res.json({ ...state, tracks: state.tracks.map(publicTrack), onlineTracks: onlineTracksList, scan });
   const onlineIds = new Set(onlineTracksList.map(track => track.id));
@@ -89,8 +97,13 @@ app.post('/api/favorites/:id', async (req,res) => {
   const id = req.params.id;
   const track = state.tracks.some(item => item.id === id) ? undefined : getOnlineTrack(id);
   if (track) await saveOnlineTrack(track);
-  const added = !state.favorites.includes(id);
-  state.favorites = added ? [...state.favorites,id] : state.favorites.filter(value => value !== id);
+  const song = favoriteSong(id);
+  const matching = new Set(state.favorites.filter(value => {
+    const saved = favoriteSong(value);
+    return value === id || (song && saved && sameFavoriteSong(saved, song));
+  }));
+  const added = matching.size === 0;
+  state.favorites = added ? [...state.favorites,id] : state.favorites.filter(value => !matching.has(value));
   await save();
   const download = added && req.query.onlineOnly !== '1' ? await downloadOnFavorite(track) : undefined;
   res.json(req.query.feedback === '1' ? {favorites:state.favorites,download} : state.favorites);

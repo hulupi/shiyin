@@ -182,7 +182,7 @@ const slots = useSlots();
   padding-inline: 32px;
 }
 .content {
-  padding: 20px 32px 8px;
+  padding: 16px 32px 8px;
 }
 @media (max-width: 700px) {
   .topbar {
@@ -229,9 +229,6 @@ const slots = useSlots();
 }
 .topbar-actions:empty {
   display: none;
-}
-.content {
-  padding-top: 16px;
 }
 @media (max-width: 700px) {
   .topbar .top-status {
@@ -311,9 +308,6 @@ const slots = useSlots();
 @media (min-width: 701px) {
   .topbar.has-detail-toolbar {
     height: 64px;
-  }
-  .has-detail-toolbar + .content {
-    padding-top: 0;
   }
 }
 @media (max-width: 700px) {

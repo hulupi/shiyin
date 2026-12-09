@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isSongFavorite } from "../stores/library";
 import ListSkeleton from "./ListSkeleton.vue";
 import { computed, ref, watch, onMounted, onUnmounted, nextTick } from "vue";
 import { nearScrollEnd, usePageScroll } from "../stores/usePageScroll";
@@ -305,20 +306,7 @@ function clock(seconds: number) {
           @click="toggleSelection"
         >
           <AppIcon v-if="selecting" name="close" :size="17" />
-          <svg
-            v-else
-            width="18"
-            height="18"
-            viewBox="0 0 18 18"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="m1.5 3.5 1.25 1.25L5 2.5M7.5 3.5h9m-15 5.5 1.25 1.25L5 8m2.5 1h9m-15 5.5 1.25 1.25L5 13.5m2.5 1h9" />
-          </svg>
+          <AppIcon v-else name="selection" :size="18" />
         </button>
       </div>
       <div
@@ -439,19 +427,19 @@ function clock(seconds: number) {
           <span class="track-time">{{ clock(track.duration) }}</span>
           <el-button
             class="icon-button favorite"
-            :class="{ liked: favoriteIds.includes(track.id) }"
-            :aria-label="favoriteIds.includes(track.id) ? '取消收藏' : '收藏'"
+            :class="{ liked: isSongFavorite(track) }"
+            :aria-label="isSongFavorite(track) ? '取消收藏' : '收藏'"
             @click.stop="emit('favorite', track)"
             @dblclick.stop
             text
             ><AppIcon
               name="heart"
               :size="17"
-              :fill="favoriteIds.includes(track.id) ? 'currentColor' : 'none'"
+              :fill="isSongFavorite(track) ? 'currentColor' : 'none'"
           /></el-button>
           <TrackActions
             :track="track"
-            :favorite="favoriteIds.includes(track.id)"
+            :favorite="isSongFavorite(track)"
             :removable="removable"
             @action="action($event, track)"
             @notify="emit('notify', $event)"

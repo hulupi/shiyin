@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isSongFavorite } from "../stores/library";
 import "../styles/mobile-bottom-sheet.scss";
 import { preferredVariant, trackCover, variantQualityName } from "../services/music";
 import { read as readAndroidStorage, write as writeAndroidStorage } from "../android/storage";
@@ -1412,15 +1413,15 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
       <div v-if="mobileNowPlaying && current" class="lyric-track-actions">
         <el-button
           class="icon-button"
-          :class="{ liked: library.favorites.includes(current.id) }"
-          :aria-label="library.favorites.includes(current.id) ? '取消收藏' : '收藏当前歌曲'"
-          :aria-pressed="library.favorites.includes(current.id)"
+          :class="{ liked: isSongFavorite(current) }"
+          :aria-label="isSongFavorite(current) ? '取消收藏' : '收藏当前歌曲'"
+          :aria-pressed="isSongFavorite(current)"
           @click="favorite(current)"
           text
-        ><AppIcon name="heart" :size="22" :fill="library.favorites.includes(current.id) ? 'currentColor' : 'none'" /></el-button>
+        ><AppIcon name="heart" :size="22" :fill="isSongFavorite(current) ? 'currentColor' : 'none'" /></el-button>
         <TrackActions
           :track="current"
-          :favorite="library.favorites.includes(current.id)"
+          :favorite="isSongFavorite(current)"
           force-sheet
           fullscreen-player
           :playback-duration="duration"
@@ -1507,12 +1508,12 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
               class="icon-button"
               :disabled="!current"
               :class="{
-                liked: current && library.favorites.includes(current.id),
+                liked: current && isSongFavorite(current),
               }"
               aria-label="收藏当前歌曲"
               @click="current && favorite(current)"
               text
-              ><AppIcon name="heart" :fill="current && library.favorites.includes(current.id) ? 'currentColor' : 'none'"
+              ><AppIcon name="heart" :fill="current && isSongFavorite(current) ? 'currentColor' : 'none'"
             /></el-button>
             <el-button
               v-if="mobileNowPlaying"
@@ -1660,14 +1661,14 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
       <el-button
         v-if="current"
         class="icon-button"
-        :class="{ liked: library.favorites.includes(current.id) }"
+        :class="{ liked: isSongFavorite(current) }"
         aria-label="收藏当前歌曲"
         @click="favorite(current)"
         text
         ><AppIcon
           name="heart"
           :size="18"
-          :fill="library.favorites.includes(current.id) ? 'currentColor' : 'none'"
+          :fill="isSongFavorite(current) ? 'currentColor' : 'none'"
       /></el-button>
       <el-button
         class="icon-button lyrics-button"

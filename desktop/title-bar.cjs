@@ -21,16 +21,28 @@ if (process.isMainFrame && process.platform === 'darwin') window.addEventListene
 if (process.isMainFrame && process.platform !== 'darwin') window.addEventListener('DOMContentLoaded', () => {
   const controls = document.createElement('div');
   controls.className = 'desktop-window-controls';
-  for (const [action, label, symbol] of [
-    ['minimize', '最小化', '−'],
-    ['close', '隐藏到托盘', '×'],
+  for (const [action, label, iconPath] of [
+    ['minimize', '最小化', 'M3 9h12'],
+    ['close', '隐藏到托盘', 'M4 4l10 10M14 4 4 14'],
   ]) {
     const button = document.createElement('button');
     button.type = 'button';
     button.dataset.action = action;
     button.title = label;
     button.setAttribute('aria-label', label);
-    button.textContent = symbol;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 18 18');
+    svg.setAttribute('width', '18');
+    svg.setAttribute('height', '18');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', iconPath);
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.5');
+    path.setAttribute('stroke-linecap', 'round');
+    svg.append(path);
+    button.append(svg);
     button.addEventListener('click', () => ipcRenderer.send('desktop:window-action', action));
     controls.append(button);
   }

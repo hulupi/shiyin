@@ -3,10 +3,10 @@ import ListSkeleton from "../components/ListSkeleton.vue";
 import PageLayout from "../components/PageLayout.vue";
 defineOptions({ name: "search" });
 import { ElMessage } from "element-plus";
-import { computed, onActivated, onDeactivated, onUnmounted, ref, watch } from "vue";
+import { computed, inject, onActivated, onDeactivated, onUnmounted, ref, watch, watchEffect } from "vue";
 import type { AlbumSearchResult, Track } from "../../../backend/src/contracts";
 import { requestApi as api } from "../services/api";
-import { goBack, route } from "../services/router";
+import { goBack, route, searchDetailBack } from "../services/router";
 import CatalogCover from "../components/CatalogCover.vue";
 import CatalogDetailToolbar from "../components/CatalogDetailToolbar.vue";
 import type { Chart } from "../stores/chartPreferences";
@@ -237,6 +237,7 @@ const detailPage = ref(1);
 const detailHasMore = ref(false);
 const detailTotal = ref(0);
 const detail = computed(() => selectedAlbum.value || selectedPlaylist.value);
+const isMobileViewport = inject("isMobileViewport", ref(false));
 const detailImage = computed(() => {
   const album = selectedAlbum.value;
   return detail.value?.image || (album?.coverTrackId
@@ -258,6 +259,11 @@ function backFromSearchDetail() {
   if (route.value.query.favorite && goBack()) return;
   closeDetail();
 }
+watchEffect(onCleanup => {
+  if (isMobileViewport.value || route.value.page !== "搜索" || route.value.query.favorite || !detail.value) return;
+  searchDetailBack.value = closeDetail;
+  onCleanup(() => { searchDetailBack.value = undefined; });
+});
 async function openAlbum(album: AlbumSearchResult) {
   closeDetail();
   const active = new AbortController();
@@ -354,7 +360,7 @@ onUnmounted(() => {
     floating
     title="搜索音乐"
   >
-    <template v-if="detail" #detail-toolbar>
+    <template v-if="detail && isMobileViewport" #detail-toolbar>
       <CatalogDetailToolbar
         :loading="detailLoading"
         :back-label="route.query.favorite ? '返回我的收藏' : '返回搜索结果'"

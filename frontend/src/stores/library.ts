@@ -1,7 +1,8 @@
 import { isAndroidOnline } from "../services/platform";
 import { ElMessage } from "element-plus";
 import { navigate } from "../services/router";
-import { h, ref, watch } from "vue";
+import { computed, h, ref, watch } from "vue";
+import { sameFavoriteSong } from "../../../backend/src/song-favorites";
 import type {
   LibraryState,
   Track,
@@ -18,6 +19,13 @@ export const library = ref<LibraryState>({
   scan: { running: false, scanned: 0, failed: 0, errors: [] },
 });
 export const preferredQuality = ref("320k");
+const favoriteSongs = computed(() => {
+  const ids = new Set(library.value.favorites);
+  return [...library.value.tracks, ...(library.value.onlineTracks || [])].filter(track => ids.has(track.id));
+});
+export function isSongFavorite(track: Track) {
+  return library.value.favorites.includes(track.id) || favoriteSongs.value.some(saved => sameFavoriteSong(saved, track));
+}
 const androidQualityOptions = ["128k", "320k", "flac", "flac24bit"];
 function storedAndroidQuality(key: string, fallback: string) {
   const value = localStorage.getItem(key);

@@ -82,7 +82,13 @@ const icons: Record<string, Component> = {
 };
 </script>
 <template>
+  <svg v-if="name === 'selection'" class="app-icon" :width="size || 18" :height="size || 18"
+    viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.2"
+    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="m1.5 3.5 1.25 1.25L5 2.5M7.5 3.5h9m-15 5.5 1.25 1.25L5 8m2.5 1h9m-15 5.5 1.25 1.25L5 13.5m2.5 1h9" />
+  </svg>
   <component
+    v-else
     :is="icons[name] || Music2"
     class="app-icon"
     :class="{ 'app-icon-spinning': spinning }"

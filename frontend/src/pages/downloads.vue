@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isSongFavorite } from "../stores/library";
 import ListSkeleton from "../components/ListSkeleton.vue";
 import RefreshButton from "../components/RefreshButton.vue";
 import { confirmAction } from "../services/dialog";
@@ -103,6 +104,15 @@ const filtered = computed(() =>
   ),
 );
 const batchBusy = ref(false);
+const batchSelecting = ref(false);
+const selectedTaskIds = ref<string[]>([]);
+const batchScope = computed(() => batchSelecting.value
+  ? filtered.value.filter(task => selectedTaskIds.value.includes(task.id))
+  : filtered.value);
+function toggleBatchSelection() {
+  batchSelecting.value = !batchSelecting.value;
+  selectedTaskIds.value = [];
+}
 const clearable = computed(() => tasks.value.filter(task => !activeStatuses.includes(task.status)).length);
 async function clearRecords(){
   if(batchBusy.value || !clearable.value)return;
@@ -115,8 +125,8 @@ async function clearRecords(){
   }catch(error){ElMessage.error(error instanceof Error ? error.message : "清空下载记录失败");}
   finally{batchBusy.value=false;}
 }
-const retryable = computed(() => filtered.value.filter(task => task.status === "failed"));
-const queued = computed(() => filtered.value.filter(task => task.status === "queued"));
+const retryable = computed(() => batchScope.value.filter(task => task.status === "failed"));
+const queued = computed(() => batchScope.value.filter(task => task.status === "queued"));
 function needsEnrichment(task: Task) {
   if(task.status !== "completed") return false;
   // Online track flags describe lookup capabilities, not files already on disk.
@@ -125,7 +135,11 @@ function needsEnrichment(task: Task) {
   const hasCover = task.embeddedCover || task.coverPath || local?.hasCover;
   return !hasLyrics || !hasCover;
 }
-const enrichable = computed(() => filtered.value.filter(needsEnrichment));
+const enrichable = computed(() => batchScope.value.filter(needsEnrichment));
+const allTasksSelected = computed(() => filtered.value.length > 0 && batchScope.value.length === filtered.value.length);
+function selectAllTasks(checked: boolean) {
+  selectedTaskIds.value = checked ? filtered.value.map(task => task.id) : [];
+}
 async function batchTasks(items: Task[], action: "retry" | "cancel" | "enrich"){
   if(batchBusy.value || !items.length)return;
   const ids=items.map(item=>item.id);
@@ -268,8 +282,16 @@ function playTask(task: Task) {
     );
 }
 function playTaskRow(task: Task, _column: unknown, event: MouseEvent) {
-  if (!task.track?.available || event.detail > 1) return;
   if (event.target instanceof Element && event.target.closest("button, a, input, [role='button']")) return;
+  if (event.detail > 1) return;
+  if (batchSelecting.value) {
+    if (batchBusy.value) return;
+    selectedTaskIds.value = selectedTaskIds.value.includes(task.id)
+      ? selectedTaskIds.value.filter(id => id !== task.id)
+      : [...selectedTaskIds.value, task.id];
+    return;
+  }
+  if (!task.track?.available) return;
   playTask(task);
 }
 function trackAction(kind: string, task: Task) {
@@ -363,11 +385,9 @@ onUnmounted(() => {
         />
       </div>
       <div class="download-actions">
-        <div class="download-batch-toolbar" aria-label="批量管理下载任务">
+        <div class="download-record-actions">
           <el-button :disabled="batchBusy || !clearable" @click="clearRecords">清空记录</el-button>
-          <el-button :disabled="batchBusy || !retryable.length" @click="batchTasks(retryable, 'retry')">重试失败 ({{ retryable.length }})</el-button>
-          <el-button :disabled="batchBusy || !queued.length" @click="batchTasks(queued, 'cancel')">取消排队 ({{ queued.length }})</el-button>
-          <el-button :disabled="batchBusy || !enrichable.length" @click="batchTasks(enrichable, 'enrich')">补全歌词和封面 ({{ enrichable.length }})</el-button>
+          <RefreshButton :loading="fetching" @click="load(true)" />
         </div>
         <div class="download-search">
           <el-input
@@ -376,14 +396,28 @@ onUnmounted(() => {
             placeholder="搜索歌曲、歌手"
             aria-label="搜索下载任务"
           />
-          <RefreshButton :loading="fetching" @click="load(true)" />
         </div>
+      </div>
+      <div v-if="batchSelecting" class="download-selection-header" :class="{ compact: compactColumns }">
+        <el-checkbox :model-value="allTasksSelected" :indeterminate="batchScope.length > 0 && !allTasksSelected"
+          :disabled="batchBusy || !filtered.length" aria-label="全选列表" @change="selectAllTasks($event === true)" />
+        <div class="download-selection-actions">
+          <span aria-live="polite">已选 {{ batchScope.length }} 首</span>
+          <div class="download-batch-toolbar">
+            <el-button :disabled="batchBusy || !retryable.length" @click="batchTasks(retryable, 'retry')">重试失败</el-button>
+            <el-button :disabled="batchBusy || !queued.length" @click="batchTasks(queued, 'cancel')">取消排队</el-button>
+            <el-button :disabled="batchBusy || !enrichable.length" @click="batchTasks(enrichable, 'enrich')">补全歌词和封面</el-button>
+          </div>
+        </div>
+        <button type="button" class="download-selection-toggle" aria-label="退出多选" title="退出多选"
+          :disabled="batchBusy" @click="toggleBatchSelection"><AppIcon name="close" :size="17" /></button>
       </div>
       <el-table
         height="100%"
         :data="visibleTasks"
         row-key="id"
         class="download-table"
+        :class="{ 'is-selecting': batchSelecting }"
         :row-class-name="
           ({ row }: { row: Task }) =>
             [
@@ -397,12 +431,15 @@ onUnmounted(() => {
           <ListSkeleton v-if="initialLoading || fetching" class="download-skeleton" label="正在加载下载任务" />
           <span v-else>暂无匹配的下载任务</span>
         </template>
-        <el-table-column label="#" :width="compactColumns ? 32 : 56" align="center">
-          <template #default="{ $index }">
-            <span class="track-number">{{ $index + 1 }}</span>
+        <el-table-column label="#" :width="compactColumns ? 32 : 54" align="center">
+          <template #default="{ row, $index }">
+            <el-checkbox v-if="batchSelecting" :model-value="selectedTaskIds.includes(row.id)"
+              :aria-label="'选择 ' + row.title" :disabled="batchBusy" @click.stop
+              @change="selectedTaskIds = $event ? [...selectedTaskIds, row.id] : selectedTaskIds.filter(id => id !== row.id)" />
+            <span v-else class="track-number">{{ $index + 1 }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="歌曲 / 音质" :min-width="compactColumns ? 140 : 320"
+        <el-table-column label="歌曲 / 音质" class-name="download-song-column" :min-width="compactColumns ? 140 : 240"
           ><template #default="{ row }"
             ><div
               class="track-info download-track-info"
@@ -453,7 +490,7 @@ onUnmounted(() => {
             </div></template
           ></el-table-column
         >
-        <el-table-column v-if="showStatusColumns" label="保存状态" width="180"
+        <el-table-column v-if="showStatusColumns" label="保存状态" min-width="180"
           ><template #default="{ row }"
             ><span class="download-metadata download-save-labels"
               ><span
@@ -469,7 +506,7 @@ onUnmounted(() => {
             ></template
           ></el-table-column
         >
-        <el-table-column v-if="showStatusColumns" label="状态" width="160"
+        <el-table-column v-if="showStatusColumns" label="状态" min-width="160"
           ><template #default="{ row }"
             ><div class="download-status">
               <el-tag :type="tagType(row.status)" size="small">{{
@@ -519,11 +556,11 @@ onUnmounted(() => {
               text
               class="icon-button favorite"
               :class="{
-                liked: row.track && favoriteIds.includes(row.track.id),
+                liked: row.track && isSongFavorite(row.track),
               }"
               :disabled="!row.track"
               :aria-label="
-                row.track && favoriteIds.includes(row.track.id)
+                row.track && isSongFavorite(row.track)
                   ? '取消收藏'
                   : '收藏'
               "
@@ -531,15 +568,18 @@ onUnmounted(() => {
               ><AppIcon
                 name="heart"
                 :size="17"
-                :fill="row.track && favoriteIds.includes(row.track.id) ? 'currentColor' : 'none'"
+                :fill="row.track && isSongFavorite(row.track) ? 'currentColor' : 'none'"
               /></el-button></template
         ></el-table-column>
         <el-table-column width="60" align="center" class-name="download-more-column"
-          ><template #default="{ row }"
+          ><template #header>
+            <button type="button" class="download-selection-toggle" aria-label="开启多选" title="开启多选"
+              :disabled="!filtered.length || batchBusy" @click="toggleBatchSelection"><AppIcon name="selection" :size="18" /></button>
+          </template><template #default="{ row }"
             ><TrackActions
               v-if="row.track"
               :track="row.track"
-              :favorite="favoriteIds.includes(row.track.id)"
+              :favorite="isSongFavorite(row.track)"
               :download-url="
                 row.status === 'completed'
                   ? appUrl('/api/downloads/' + encodeURIComponent(row.id) + '/file')
@@ -845,6 +885,11 @@ onUnmounted(() => {
   gap: 8px 16px;
   margin-bottom: 8px;
 }
+.download-record-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .download-search {
   display: flex;
   align-items: center;
@@ -951,9 +996,10 @@ onUnmounted(() => {
 .download-table :deep(.el-table__header .cell) {
   font-size: 12px;
   font-weight: 400;
-  padding-top: 6px;
-  padding-bottom: 6px;
 }
+.downloads-page { --download-header-height: 40px; }
+.download-table :deep(.el-table__header th) { height: var(--download-header-height); }
+.download-table.is-selecting :deep(.el-table__header-wrapper) { visibility: hidden; }
 .download-table :deep(.el-table__body) {
   border-spacing: 0 var(--song-row-gap);
 }
@@ -990,13 +1036,10 @@ onUnmounted(() => {
 .download-table :deep(.download-more-column > .cell) {
   padding-inline: 6px 16px;
 }
-.download-table :deep(.download-current-row) {
-  --el-table-tr-bg-color: var(--song-row-highlight);
+.download-table :deep(.download-song-column > .cell) {
+  padding-inline-start: 0;
 }
-.download-table :deep(.download-current-row > .el-table__cell:first-child) {
-  box-shadow: inset 3px 0 #62e393;
-}
-.download-table :deep(.download-current-row .track-title) {
+.download-table :deep(.download-current-row :is(.track-number, .track-title)) {
   color: var(--day-accent-text, #8bf1ae);
 }
 .download-table :deep(.el-table__row:hover :is(.track-number, .track-title)) {
@@ -1126,6 +1169,27 @@ onUnmounted(() => {
 }
 .download-batch-toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
 .download-batch-toolbar > .el-button { margin: 0; }
+.download-selection-header {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr) 60px;
+  align-items: center;
+  height: var(--download-header-height);
+  box-sizing: border-box;
+  margin: 0 var(--list-right-inset) calc(-1 * var(--download-header-height)) 0;
+  border-bottom: 1px solid var(--day-line);
+  color: var(--day-muted);
+  font-size: 12px;
+}
+.download-selection-header > :is(.el-checkbox, button) { justify-self: center; }
+.download-selection-header.compact { grid-template-columns: 32px minmax(0, 1fr) 60px; }
+.download-selection-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
+.download-selection-actions .download-batch-toolbar { display: flex; flex-wrap: nowrap; gap: 4px; }
+.download-selection-actions .el-button { height: 26px; padding: 0 8px; font-size: 12px; }
+.download-selection-toggle { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; vertical-align: middle; }
+.download-selection-toggle:hover:not(:disabled) { background: var(--day-surface-soft); color: var(--day-text); }
+.download-selection-toggle:disabled { opacity: 0.5; cursor: default; }
 @media (max-width: 700px) {
   .download-toolbar {
     margin-bottom: 12px;

@@ -108,6 +108,7 @@ form {
   background: var(--day-surface-soft);
 }
 form:focus-within { box-shadow: inset 0 0 0 1px var(--green); }
+form :is(input, button):focus-visible { outline: none; }
 input {
   flex: 1;
   min-width: 0;

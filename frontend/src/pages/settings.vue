@@ -27,19 +27,14 @@ import { confirmAction } from "../services/dialog";
 import { androidPlayback, type AndroidCacheSettings } from "../android/playback";
 const appVersion = __APP_VERSION__;
 const sections = ([
-  { id: "directories", label: "存储目录" },
-  { id: "appearance", label: "外观" },
+  { id: "general", label: "常规设置" },
   { id: "sources", label: "音源管理" },
-  { id: "quality", label: "播放音质" },
   { id: "downloads", label: "下载设置" },
   { id: "cache", label: "播放缓存" },
   { id: "charts", label: "榜单设置" },
   { id: "logs", label: "日志" },
-  { id: "backup", label: "备份与恢复" },
   { id: "about", label: "关于" },
-] as const).filter(section => isAndroidOnline
-  ? !["directories", "backup", "about"].includes(section.id)
-  : section.id !== "cache");
+] as const).filter(section => section.id !== (isAndroidOnline ? "about" : "cache"));
 const detail = ref<HTMLElement>();
 const navigation = ref<HTMLElement>();
 const indicatorCenter = ref<number>();
@@ -136,16 +131,6 @@ async function saveDirectory() {
     busy.value = false;
   }
 }
-async function removeDirectory(id: string) {
-  if (!(await confirmAction("移除目录索引？不会删除原始音乐和歌词。"))) return;
-  try {
-    await api("/directories/" + id, { method: "DELETE" });
-    await refreshLibrary();
-  } catch (e) {
-    message(e);
-  }
-}
-
 const androidQualitySettings = [
   { label: "Wi-Fi 播放音质", quality: wifiQuality },
   { label: "非 Wi-Fi 播放音质", quality: nonWifiQuality },
@@ -288,132 +273,107 @@ const musicDirectoryPlaceholder = chooseDirectory
         </nav>
       </header>
       <div ref="detail" class="settings-detail" tabindex="0" role="region" aria-label="当前设置">
-        <section v-show="activeSection === 'appearance'" class="settings-panel">
-          <div class="setting-row">
-            <div>
-              <strong>主题</strong>
-            </div>
-            <el-segmented
-              v-model="theme"
-              class="music-segmented"
-              :options="[{ value: 'light', label: '白天模式' }, { value: 'dark', label: '黑夜模式' }]"
-              aria-label="主题"
-            />
-          </div>
-        </section>
-        <section v-show="activeSection === 'directories'" class="settings-panel">
-          <el-form
-            class="directory-form"
-            label-position="top"
-            :disabled="busy || library.scan.running"
-            @submit.prevent="saveDirectory"
-          >
-            <div class="setting-row">
-              <label for="music-directory">音乐库路径</label>
-              <div class="directory-controls">
-                <el-input
-                  id="music-directory"
-                  v-model="directory"
-                  :placeholder="musicDirectoryPlaceholder"
-                  :readonly="!!chooseDirectory"
-                  :clearable="!chooseDirectory"
-                >
-                  <template v-if="chooseDirectory" #append>
-                    <el-button :disabled="choosingDirectory" @click="pickDirectory('music')">选择文件夹</el-button>
-                  </template>
-                </el-input>
-                <el-button
-                  :disabled="!directory.trim() || directory.trim() === savedDirectory?.path"
-                  :loading="busy"
-                  native-type="submit"
-                  type="primary"
-                >保存并扫描</el-button>
-              </div>
-            </div>
-          </el-form>
-          <div
-            v-for="item in library.directories"
-            :key="item.id"
-            class="directory-row"
-          >
-            <div>
-              <strong>{{ item.path }}</strong
-              ><small>已授权的本地音乐目录</small>
-            </div>
-            <el-button
-              class="icon-button"
-              :disabled="busy || library.scan.running"
-              aria-label="移除目录"
-              @click="removeDirectory(item.id)"
-              text
-              >×</el-button
-            >
-          </div>
-          <div v-if="!library.directories.length" class="inline-empty">
-            {{ chooseDirectory ? "尚未添加目录，选择文件夹后保存并扫描。" : "尚未添加目录，输入路径即可开始建立音乐库。" }}
-          </div>
-          <div class="scan-status">
-            <span
-              >{{
-                library.scan.running
-                  ? "正在扫描"
-                  : library.scan.finishedAt
-                    ? "最近扫描已结束"
-                    : "等待扫描"
-              }}
-              · 发现 {{ library.scan.scanned }} 首 · 失败
-              {{ library.scan.failed }} 项</span
-            ><el-button
-              class="text-button"
+        <div v-show="activeSection === 'general'" class="general-settings">
+          <section v-if="!isAndroidOnline" class="settings-panel">
+            <div class="section-heading"><h2>存储目录</h2></div>
+            <el-form
+              class="directory-form"
+              label-position="top"
               :disabled="busy"
-              @click="scanLibrary(library.scan.running)"
-              text
-              >{{ library.scan.running ? "取消扫描" : "重新扫描" }}</el-button
+              @submit.prevent="saveDirectory"
             >
-          </div>
-          <p v-for="error in library.scan.errors" :key="error" class="error-text">
-            {{ error }}
-          </p>
-        </section>
-        <section v-show="activeSection === 'quality'" class="settings-panel">
-          <template v-if="isAndroidOnline">
-            <div v-for="setting in androidQualitySettings" :key="setting.label" class="setting-row">
-              <strong>{{ setting.label }}</strong>
-              <el-select v-model="setting.quality.value" :aria-label="setting.label">
+              <div class="music-directory-field">
+                <label for="music-directory">从此文件夹扫描并导入本地音乐</label>
+                <div class="directory-controls">
+                  <el-input
+                    id="music-directory"
+                    v-model="directory"
+                    :placeholder="musicDirectoryPlaceholder"
+                    clearable
+                  >
+                    <template v-if="chooseDirectory" #append>
+                      <el-button :disabled="choosingDirectory" @click="pickDirectory('music')">选择文件夹</el-button>
+                    </template>
+                  </el-input>
+                  <el-button
+                    :disabled="library.scan.running || !directory.trim() || directory.trim() === savedDirectory?.path"
+                    :loading="busy"
+                    native-type="submit"
+                    type="primary"
+                  >保存并扫描</el-button>
+                </div>
+              </div>
+            </el-form>
+            <div class="scan-status">
+              <span
+                >{{
+                  library.scan.running
+                    ? "正在扫描"
+                    : library.scan.finishedAt
+                      ? "最近扫描已结束"
+                      : "等待扫描"
+                }}
+                · 发现 {{ library.scan.scanned }} 首 · 失败
+                {{ library.scan.failed }} 项</span
+              ><el-button
+                class="text-button"
+                :disabled="busy"
+                @click="scanLibrary(library.scan.running)"
+                text
+                >{{ library.scan.running ? "取消扫描" : "重新扫描" }}</el-button
+              >
+            </div>
+            <p v-for="error in library.scan.errors" :key="error" class="error-text">
+              {{ error }}
+            </p>
+          </section>
+          <section class="settings-panel appearance-panel">
+            <div class="section-heading"><h2>外观主题</h2></div>
+            <el-radio-group v-model="theme" aria-label="外观主题">
+              <el-radio value="light">浅色模式</el-radio>
+              <el-radio value="dark">深色模式</el-radio>
+            </el-radio-group>
+          </section>
+          <section class="settings-panel">
+            <div class="section-heading"><h2>播放音质</h2></div>
+            <template v-if="isAndroidOnline">
+              <div v-for="setting in androidQualitySettings" :key="setting.label" class="setting-row">
+                <strong>{{ setting.label }}</strong>
+                <el-select v-model="setting.quality.value" :aria-label="setting.label">
+                  <el-option value="128k" label="128K" />
+                  <el-option value="320k" label="320K" />
+                  <el-option value="flac" label="FLAC" />
+                  <el-option value="flac24bit" label="Hi-Res" />
+                </el-select>
+              </div>
+            </template>
+            <div v-else class="setting-row">
+              <div>
+                <strong>在线播放音质</strong>
+              </div>
+              <el-select
+                v-model="preferredQuality"
+                aria-label="默认在线音质"
+                @change="saveQuality"
+              >
                 <el-option value="128k" label="128K" />
                 <el-option value="320k" label="320K" />
                 <el-option value="flac" label="FLAC" />
                 <el-option value="flac24bit" label="Hi-Res" />
               </el-select>
             </div>
-          </template>
-          <div v-else class="setting-row">
-            <div>
-              <strong>在线播放音质</strong>
-            </div>
-            <el-select
-              v-model="preferredQuality"
-              aria-label="默认在线音质"
-              @change="saveQuality"
-            >
-              <el-option value="128k" label="128K" />
-              <el-option value="320k" label="320K" />
-              <el-option value="flac" label="FLAC" />
-              <el-option value="flac24bit" label="Hi-Res" />
-            </el-select>
-          </div>
-          <div class="setting-row">
-            <div>
+            <div class="setting-row quality-fallback">
               <strong>单音源降级</strong>
+              <el-switch
+                :model-value="singleSourceFallback"
+                aria-label="单音源降级"
+                @change="saveSourceFallback"
+              />
               <p>开启后，只在优先级最高的兼容音源内降低音质。</p>
             </div>
-            <el-switch
-              :model-value="singleSourceFallback"
-              aria-label="单音源降级"
-              @change="saveSourceFallback"
-            />
-          </div>
-        </section>
+          </section>
+          <BackupSettings v-if="!isAndroidOnline && activeSection === 'general'" />
+        </div>
         <section v-if="isAndroidOnline && activeSection === 'cache'" class="settings-panel">
           <div class="setting-row">
             <div>
@@ -444,88 +404,90 @@ const musicDirectoryPlaceholder = chooseDirectory
             label-position="top"
             @submit.prevent="saveDownloadSetting('directory')"
           >
-            <div v-if="!isAndroidOnline" class="setting-row">
-              <label for="download-directory">下载保存目录</label>
-              <div class="directory-controls">
-                <el-input
-                  id="download-directory"
-                  v-model="downloadSettings.directory"
-                  placeholder="留空时使用音乐库目录"
-                  @change="saveDownloadSetting('directory')"
-                  :readonly="!!chooseDirectory"
-                  :clearable="!chooseDirectory"
-                >
-                  <template v-if="chooseDirectory" #append>
-                    <el-button :disabled="choosingDirectory" @click="pickDirectory('download')">选择文件夹</el-button>
-                  </template>
-                </el-input>
-                <el-button
-                  v-if="chooseDirectory && downloadSettings.directory"
-                  :disabled="choosingDirectory"
-                  text
-                  @click="updateDownloadDirectory('')"
-                >恢复默认</el-button>
+            <section class="settings-card">
+              <div v-if="!isAndroidOnline" class="setting-row download-directory-row">
+                <label for="download-directory">下载保存目录</label>
+                <div class="directory-controls">
+                  <el-input
+                    id="download-directory"
+                    v-model="downloadSettings.directory"
+                    placeholder="留空时使用音乐库目录"
+                    @change="saveDownloadSetting('directory')"
+                    :readonly="!!chooseDirectory"
+                    :clearable="!chooseDirectory"
+                  >
+                    <template v-if="chooseDirectory" #append>
+                      <el-button :disabled="choosingDirectory" @click="pickDirectory('download')">选择文件夹</el-button>
+                    </template>
+                  </el-input>
+                  <el-button
+                    v-if="chooseDirectory && downloadSettings.directory"
+                    :disabled="choosingDirectory"
+                    text
+                    @click="updateDownloadDirectory('')"
+                  >恢复默认</el-button>
+                </div>
               </div>
-            </div>
-            <div class="setting-row">
-              <strong>下载音质</strong>
-              <el-select v-model="downloadSettings.quality" aria-label="下载音质" @change="saveDownloadSetting('quality')">
-                <el-option value="flac24bit" label="Hi-Res" />
-                <el-option value="flac" label="FLAC" />
-                <el-option value="320k" label="320K" />
-                <el-option value="128k" label="128K" />
-              </el-select>
-            </div>
-            <div class="setting-row">
-              <strong>下载文件命名</strong>
-              <el-select v-model="downloadSettings.filenameFormat" aria-label="下载文件命名" @change="saveDownloadSetting('filenameFormat')">
-                <el-option value="artist-title" label="歌手 - 歌名" />
-                <el-option value="title-artist" label="歌名 - 歌手" />
-              </el-select>
-            </div>
-            <div class="setting-row">
-              <div>
-                <strong>保存 LRC 歌词</strong>
-                <p>歌词未写入音频时，保存同名 LRC 文件。</p>
+              <div class="setting-row">
+                <strong>下载音质</strong>
+                <el-select v-model="downloadSettings.quality" aria-label="下载音质" @change="saveDownloadSetting('quality')">
+                  <el-option value="flac24bit" label="Hi-Res" />
+                  <el-option value="flac" label="FLAC" />
+                  <el-option value="320k" label="320K" />
+                  <el-option value="128k" label="128K" />
+                </el-select>
               </div>
-              <el-switch v-model="downloadSettings.saveLyrics" @change="saveDownloadSetting('saveLyrics')" aria-label="未内嵌时保存 LRC 歌词" />
-            </div>
-            <div class="setting-row">
-              <div>
-                <strong>内嵌歌词和封面</strong>
-                <p>将歌词和封面写入 MP3 或 FLAC 文件。</p>
+              <div class="setting-row">
+                <strong>下载文件命名</strong>
+                <el-select v-model="downloadSettings.filenameFormat" aria-label="下载文件命名" @change="saveDownloadSetting('filenameFormat')">
+                  <el-option value="artist-title" label="歌手 - 歌名" />
+                  <el-option value="title-artist" label="歌名 - 歌手" />
+                </el-select>
               </div>
-              <el-switch v-model="downloadSettings.embedMetadata" @change="saveDownloadSetting('embedMetadata')" aria-label="内嵌歌词和封面" />
-            </div>
-            <div v-if="!isAndroidOnline" class="setting-row">
-              <div>
-                <strong>收藏时自动下载</strong>
-                <p>使用已保存的目录和音质，跳过本地已有的歌曲。</p>
+              <div class="setting-row">
+                <div>
+                  <strong>保存 LRC 歌词</strong>
+                  <p>歌词未写入音频时，保存同名 LRC 文件。</p>
+                </div>
+                <el-switch v-model="downloadSettings.saveLyrics" @change="saveDownloadSetting('saveLyrics')" aria-label="未内嵌时保存 LRC 歌词" />
               </div>
-              <el-switch v-model="downloadSettings.autoDownloadFavorites" @change="saveDownloadSetting('autoDownloadFavorites')" aria-label="收藏时自动下载" />
-            </div>
-            <div v-if="!isAndroidOnline" class="setting-row">
-              <div>
-                <strong>完播下载</strong>
-                <p>在线歌曲实际播放达到设定比例后自动下载，拖动进度条跳过的部分不计入。</p>
+              <div class="setting-row">
+                <div>
+                  <strong>内嵌歌词和封面</strong>
+                  <p>将歌词和封面写入 MP3 或 FLAC 文件。</p>
+                </div>
+                <el-switch v-model="downloadSettings.embedMetadata" @change="saveDownloadSetting('embedMetadata')" aria-label="内嵌歌词和封面" />
               </div>
-              <el-switch v-model="downloadSettings.autoDownloadPlayback" @change="saveDownloadSetting('autoDownloadPlayback')" aria-label="完播下载" />
-            </div>
-            <div v-if="downloadSettings.autoDownloadPlayback" class="setting-row">
-              <div>
-                <strong>播放比例</strong>
-                <p>设为 100% 时，需要播放完整首歌曲才会下载。</p>
+              <div v-if="!isAndroidOnline" class="setting-row">
+                <div>
+                  <strong>收藏时自动下载</strong>
+                  <p>使用已保存的目录和音质，跳过本地已有的歌曲。</p>
+                </div>
+                <el-switch v-model="downloadSettings.autoDownloadFavorites" @change="saveDownloadSetting('autoDownloadFavorites')" aria-label="收藏时自动下载" />
               </div>
-              <el-input-number
-                v-model="downloadSettings.playbackDownloadPercent"
-                :min="1"
-                :max="100"
-                :precision="0"
-                :value-on-clear="90"
-                aria-label="触发完播下载的播放比例（百分比）"
-                @change="saveDownloadSetting('playbackDownloadPercent')"
-              />
-            </div>
+              <div v-if="!isAndroidOnline" class="setting-row">
+                <div>
+                  <strong>完播下载</strong>
+                  <p>在线歌曲实际播放达到设定比例后自动下载，拖动进度条跳过的部分不计入。</p>
+                </div>
+                <el-switch v-model="downloadSettings.autoDownloadPlayback" @change="saveDownloadSetting('autoDownloadPlayback')" aria-label="完播下载" />
+              </div>
+              <div v-if="!isAndroidOnline && downloadSettings.autoDownloadPlayback" class="setting-row">
+                <div>
+                  <strong>播放比例</strong>
+                  <p>设为 100% 时，需要播放完整首歌曲才会下载。</p>
+                </div>
+                <el-input-number
+                  v-model="downloadSettings.playbackDownloadPercent"
+                  :min="1"
+                  :max="100"
+                  :precision="0"
+                  :value-on-clear="90"
+                  aria-label="触发完播下载的播放比例（百分比）"
+                  @change="saveDownloadSetting('playbackDownloadPercent')"
+                />
+              </div>
+            </section>
           </el-form>
         </section>
         <section v-show="activeSection === 'charts'" class="settings-panel">
@@ -572,7 +534,6 @@ const musicDirectoryPlaceholder = chooseDirectory
           </section>
         </section>
         <SourceManager v-show="activeSection === 'sources'" />
-        <BackupSettings v-if="activeSection === 'backup'" />
         <section v-if="route.page === '设置' && activeSection === 'logs'" class="settings-panel">
           <div class="section-heading">
             <h2>播放、下载与异常日志</h2>
@@ -668,6 +629,11 @@ const musicDirectoryPlaceholder = chooseDirectory
   margin: 6px 0 8px;
   font-size: 24px;
 }
+@media (min-width: 701px) {
+  .settings-header h1 {
+    margin-top: 0;
+  }
+}
 .settings-nav {
   position: relative;
   display: flex;
@@ -735,6 +701,94 @@ const musicDirectoryPlaceholder = chooseDirectory
   border: 0;
   background: transparent;
 }
+.general-settings,
+.download-settings-form {
+  display: grid;
+  gap: 12px;
+}
+.general-settings > :is(.settings-panel, .backup-panel),
+.download-settings-form > .settings-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 16px 20px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--desktop-panel-background) 95%, var(--day-text));
+}
+.general-settings > :is(.settings-panel, .backup-panel) > :deep(*) {
+  min-width: 0;
+  margin-block: 0;
+}
+.general-settings > .appearance-panel {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.general-settings :deep(.backup-actions) { justify-content: flex-end; }
+.general-settings :deep(h2) {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--day-text);
+}
+.general-settings .setting-row,
+.download-settings-form .setting-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: 32px;
+  gap: 8px 12px;
+  padding: 0;
+  border: 0;
+}
+.download-settings-form .download-directory-row {
+  grid-template-columns: minmax(0, 1fr);
+}
+.download-settings-form .setting-row :is(strong, label) {
+  color: var(--day-text);
+  font-size: 14px;
+  font-weight: 500;
+}
+.download-settings-form .setting-row p {
+  color: var(--day-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.download-directory-row .directory-controls {
+  width: min(100%, 560px);
+  justify-content: start;
+}
+.general-settings .quality-fallback {
+  row-gap: 2px;
+}
+.general-settings .quality-fallback > :deep(.el-switch) {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+.general-settings .quality-fallback > p {
+  grid-column: 1;
+  margin: 0;
+  line-height: 1.5;
+}
+.general-settings .directory-controls {
+  width: 100%;
+  justify-content: start;
+}
+.music-directory-field {
+  display: grid;
+  gap: 8px;
+}
+.general-settings .scan-status {
+  justify-content: start;
+  flex-wrap: wrap;
+  border: 0;
+  padding: 0;
+}
+@media (max-width: 700px) {
+  .general-settings > :is(.settings-panel, .backup-panel),
+  .download-settings-form > .settings-card {
+    padding: 14px;
+  }
+  .general-settings > .appearance-panel { grid-template-columns: minmax(0, 1fr); }
+}
 .settings-detail > :deep(.source-manager > .section-heading),
 .settings-panel > .section-heading {
   margin-bottom: 16px;
@@ -765,41 +819,11 @@ const musicDirectoryPlaceholder = chooseDirectory
   margin-bottom: 12px;
 }
 
-.directory-row {
-  display: flex;
-  gap: 14px;
-  align-items: center;
-  padding: 8px 0;
-  color: var(--day-muted, #7aab88);
-}
 
-.directory-row + .directory-row {
-  border-top: 1px solid var(--border);
-}
 
-.directory-row > span {
-  font-size: 25px;
-}
 
-.directory-row div {
-  flex: 1;
-  min-width: 0;
-}
 
-.directory-row strong {
-  display: block;
-  color: var(--day-text, #c4d4ca);
-  font-weight: 400;
-  font-size: 14px;
-  overflow-wrap: anywhere;
-}
 
-.directory-row small {
-  display: block;
-  color: var(--day-muted, #66796d);
-  font-size: 12px;
-  margin-top: 5px;
-}
 
 .scan-status {
   border-top: 1px solid var(--border);
@@ -817,11 +841,6 @@ const musicDirectoryPlaceholder = chooseDirectory
   font-size: 13px;
 }
 
-.inline-empty {
-  font-size: 14px;
-  color: var(--day-muted, #697f71);
-  padding: 6px 0 10px;
-}
 
 .error-text {
   color: var(--day-danger-text, #e5a68c);
