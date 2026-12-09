@@ -14,6 +14,8 @@
   --green: #44d17a;
   --border: #3a4840;
   --sidebar-surface: #252e28;
+  --desktop-shell-background: #171717;
+  --desktop-panel-background: #1e1e1e;
   --quality-badge-text: #78da88;
   --quality-badge-surface: #25462e;
 }
@@ -23,6 +25,8 @@
   color: #203329;
   background: #f3f6f2;
   --sidebar-surface: #f9fbf8;
+  --desktop-shell-background: #f3f6f2;
+  --desktop-panel-background: #fff;
   --quality-badge-text: #216e46;
   --quality-badge-surface: #dcefe1;
   --green: #23814e;
@@ -341,7 +345,6 @@
 :global(:root) {
   --player-height: 136px;
   --desktop-player-bar-height: 90px;
-  --desktop-player-bottom: max(24px, env(safe-area-inset-bottom, 0px));
 }
 
 @media (max-width: 700px) {

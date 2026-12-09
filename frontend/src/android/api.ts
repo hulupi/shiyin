@@ -254,7 +254,11 @@ export async function requestAndroidApi(path: string, init: RequestInit) {
         const track = getOnlineTrack(action);
         const albumId = String(track.musicInfo.albumMid || track.musicInfo.albumId || '');
         if (!validAlbumId(track.platform, albumId)) throw new Error('这首歌没有可用的专辑信息');
-        return { name: track.album, tracks: await albumTracks(track.platform, albumId, signal, track.album, track.artist) };
+        return {
+          name: track.album,
+          album: { id: albumId, platform: track.platform, name: track.album, artist: track.artist, image: track.image, coverTrackId: track.id },
+          tracks: await albumTracks(track.platform, albumId, signal, track.album, track.artist),
+        };
       }
       break;
     case 'sources':

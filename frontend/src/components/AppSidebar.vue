@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { currentPage as page } from "../services/router";
 import { library } from "../stores/library";
 import AppIcon from "./AppIcon.vue";
 import { isAndroidOnline } from "../services/platform";
-defineProps<{ mobileDrawer?: boolean }>();
+const props = defineProps<{ mobileDrawer?: boolean }>();
 const emit = defineEmits<{ navigate: [] }>();
-const menus = [
+const menus = computed(() => [
   "首页",
   "搜索",
   "榜单",
@@ -16,7 +17,8 @@ const menus = [
   "下载管理",
   "播放历史",
   "设置",
-].filter(name => !isAndroidOnline || !["本地音乐", "下载管理"].includes(name));
+].filter(name => (props.mobileDrawer || name !== "搜索")
+  && (!isAndroidOnline || !["本地音乐", "下载管理"].includes(name))));
 </script>
 <template>
   <aside class="sidebar" :class="{ 'mobile-drawer': mobileDrawer }">

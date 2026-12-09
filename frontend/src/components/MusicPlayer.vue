@@ -2991,10 +2991,60 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
 
 @media (min-width: 701px) {
   .app-shell > .player {
-    inset: auto 0 var(--desktop-player-bottom) var(--sidebar-width);
-    width: min(900px, calc(100% - var(--sidebar-width) - 80px));
-    margin-inline: auto;
-    border-radius: 45px;
+    position: relative;
+    inset: auto;
+    grid-area: 3 / 2;
+    margin-top: 12px;
+    width: auto;
+    grid-template-columns: var(--cover-size) minmax(0, 1fr) minmax(150px, 24%) minmax(min-content, 1fr);
+    grid-template-rows: minmax(0, 1fr) 16px;
+    grid-template-areas:
+      "cover track transport actions"
+      "cover track timeline actions";
+    padding: 8px 16px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--desktop-panel-background);
+    box-shadow: none;
+  }
+
+  .player .audio-spectrum {
+    opacity: 0.2;
+  }
+
+  .player::after {
+    content: none;
+  }
+
+  .player .progress {
+    position: static;
+    grid-area: timeline;
+    display: flex;
+    align-items: center;
+  }
+
+  .player .progress :deep(.el-slider__runway) {
+    height: 4px;
+    background: var(--day-scrollbar, rgb(255 255 255 / 22%));
+  }
+
+  .player .progress :deep(.el-slider__button-wrapper) {
+    top: -16px;
+  }
+
+  .player .progress :deep(.el-slider__bar),
+  .player .progress :deep(.el-slider__button) {
+    background: var(--day-accent-text, #f6f7f9);
+  }
+
+  .player .progress :deep(.el-slider__bar) {
+    height: 4px;
+  }
+
+  .player .progress :deep(.el-slider__button) {
+    width: 8px;
+    height: 8px;
+    border: 0;
   }
 }
 

@@ -38,6 +38,11 @@ const slots = useSlots();
 </template>
 
 <style scoped lang="scss">
+@media (min-width: 701px) {
+  .topbar.has-detail-toolbar:not(:has(.topbar-actions, .inline-search)) {
+    display: none;
+  }
+}
 .status-dot {
   display: inline-block;
   flex-shrink: 0;

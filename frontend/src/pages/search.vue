@@ -6,7 +6,7 @@ import { ElMessage } from "element-plus";
 import { computed, onActivated, onDeactivated, onUnmounted, ref, watch } from "vue";
 import type { AlbumSearchResult, Track } from "../../../backend/src/contracts";
 import { requestApi as api } from "../services/api";
-import { route } from "../services/router";
+import { goBack, route } from "../services/router";
 import CatalogCover from "../components/CatalogCover.vue";
 import CatalogDetailToolbar from "../components/CatalogDetailToolbar.vue";
 import type { Chart } from "../stores/chartPreferences";
@@ -14,7 +14,8 @@ import AppIcon from "../components/AppIcon.vue";
 import { appUrl } from "../services/urls";
 import BatchTrackActions from "../components/BatchTrackActions.vue";
 import SongTable from "../components/SongTable.vue";
-import ImportPlaylistButton from "../components/ImportPlaylistButton.vue";
+import CatalogFavoriteButton from "../components/CatalogFavoriteButton.vue";
+import { catalogFavoriteKey, catalogFavorites } from "../stores/catalogFavorites";
 import { nearScrollEnd, usePageScroll } from "../stores/usePageScroll";
 const props = defineProps<{
   currentId?: string;
@@ -253,6 +254,10 @@ function closeDetail() {
   detailTotal.value = 0;
   results.value = [];
 }
+function backFromSearchDetail() {
+  if (route.value.query.favorite && goBack()) return;
+  closeDetail();
+}
 async function openAlbum(album: AlbumSearchResult) {
   closeDetail();
   const active = new AbortController();
@@ -324,8 +329,14 @@ const name = (id: string) =>
 watch(
   route,
   ({ page, query }) => {
+    if (page !== "搜索") return;
+    const saved = catalogFavorites.value.find(item => catalogFavoriteKey(item) === query.favorite);
+    if (saved?.kind === "album") {
+      void openAlbum(saved);
+      return;
+    }
     const q = query.q?.trim();
-    if (page !== "搜索" || !q) return;
+    if (!q) return;
     keyword.value = q;
     mode.value = query.mode === "playlists" ? "playlists" : "songs";
     platform.value = platforms.find(({ id }) => id === query.platform)?.id || "wy";
@@ -346,9 +357,9 @@ onUnmounted(() => {
     <template v-if="detail" #detail-toolbar>
       <CatalogDetailToolbar
         :loading="detailLoading"
-        back-label="返回搜索结果"
+        :back-label="route.query.favorite ? '返回我的收藏' : '返回搜索结果'"
         inline-search
-        @back="closeDetail"
+        @back="backFromSearchDetail"
         @refresh="refreshDetail"
         @search="searchFromDetail"
       />
@@ -362,14 +373,10 @@ onUnmounted(() => {
             <p>{{ name(selectedAlbum?.platform || platform) }} · {{ selectedPlaylist ? detailTotal : results.length }} 首歌曲<span v-if="selectedAlbum?.artist || selectedPlaylist?.update"> · {{ selectedAlbum?.artist || selectedPlaylist?.update }}</span></p>
             <div class="search-detail-actions">
               <el-button type="primary" class="primary detail-play-all" :disabled="!results.length" @click="emit('play', results[0], results)">
-                <AppIcon name="play" :size="14" />播放全部
+                <AppIcon name="play" :size="14" />播放
               </el-button>
-              <ImportPlaylistButton
-                v-if="results.length"
-                :name="detail.name"
-                :tracks="selectedAlbum ? results : undefined"
-                :source="selectedPlaylist ? { platform, id: selectedPlaylist.id } : undefined"
-              />
+              <CatalogFavoriteButton v-if="selectedAlbum" :item="{ ...selectedAlbum, kind: 'album' }" />
+              <CatalogFavoriteButton v-else-if="selectedPlaylist" :item="{ kind: 'playlist', platform, id: selectedPlaylist.id, name: selectedPlaylist.name, image: selectedPlaylist.image, author: selectedPlaylist.update, count: detailTotal || selectedPlaylist.count }" />
               <BatchTrackActions v-if="selectedAlbum && results.length" :tracks="results" whole-album />
             </div>
           </div>
@@ -863,6 +870,12 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   margin-bottom: 20px;
+}
+
+@media (min-width: 701px) {
+  .online-search-form {
+    display: none;
+  }
 }
 
 .online-search-form .search-input {

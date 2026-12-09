@@ -163,13 +163,14 @@ onlineRouter.get('/catalog/track-album/:id',async(req,res)=>{
   const controller=new AbortController();res.once('close',()=>controller.abort());
   const local=state.tracks.find(track=>track.id===id);
   const online=local?undefined:getOnlineTrack(id);
-  const track=local??online!;
+  const track=local??online;
+  if(!track) return res.status(404).json({error:'未找到歌曲'});
   const platform=online?.platform??'local';
   const albumId=online?String(online.musicInfo.albumMid||online.musicInfo.albumId||''):JSON.stringify([track.album,track.artist]);
   if(!track.album.trim()||track.album==='未知专辑'||!validAlbumId(platform,albumId)||(online&&/^0+$/.test(albumId)))
     return res.status(404).json({error:'这首歌没有可用的专辑信息'});
   const tracks=await albumTracks(platform,albumId,controller.signal,track.album,track.artist);
-  res.json({name:track.album,tracks});
+  res.json({name:track.album,album:{id:albumId,platform,name:track.album,artist:track.artist,image:track.image,coverTrackId:track.id},tracks});
 });
 onlineRouter.get('/catalog/hot-search', async (_req, res) => {
   res.json({ keywords: await qqHotSearch() });

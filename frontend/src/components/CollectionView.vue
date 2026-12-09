@@ -61,7 +61,7 @@ watch(
           :disabled="!tracks.length"
           @click="emit('play', tracks[0], tracks)"
           type="primary"
-          ><AppIcon name="play" :size="15" />播放全部</el-button
+          ><AppIcon name="play" :size="15" />播放</el-button
         ><RefreshButton
           v-if="local"
           label="扫描目录"

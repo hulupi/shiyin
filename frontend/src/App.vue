@@ -13,7 +13,8 @@ import {
 } from "vue";
 import type { Component } from "vue";
 import type { Track } from "../../backend/src/contracts";
-import { backFromAndroidDetail, currentPage, routeNames } from "./services/router";
+import { backFromAndroidDetail, canGoBack, currentPage, goBack, routeNames } from "./services/router";
+
 import {
   library,
   preferredQuality,
@@ -26,10 +27,12 @@ import { notify, reportError } from "./services/feedback";
 import { isAndroidOnline } from "./services/platform";
 import AppSidebar from "./components/AppSidebar.vue";
 import AppIcon from "./components/AppIcon.vue";
+import DesktopSearch from "./components/DesktopSearch.vue";
 import AppTheme from "./components/AppTheme.vue";
 import { mobileMenuOpen, mobileMenuCoverage } from "./stores/theme";
 import MusicPlayer from "./components/MusicPlayer.vue";
 import { pausePlaybackKey } from "./stores/playbackControl";
+
 const page = currentPage;
 let menuFrame = 0;
 function sampleMenuCoverage() {
@@ -150,6 +153,12 @@ onUnmounted(() => {
   <AppTheme />
   <div class="app-shell">
     <AppSidebar v-if="!isMobile" />
+    <header v-if="!isMobile" class="desktop-header">
+      <button type="button" aria-label="返回上一页" title="返回上一页" :disabled="!canGoBack" @click="goBack">
+        <AppIcon name="back" :size="21" />
+      </button>
+      <DesktopSearch />
+    </header>
     <header v-if="isMobile" class="mobile-header">
       <button class="menu-toggle" aria-label="打开菜单" :aria-expanded="mobileMenuOpen" aria-controls="mobile-navigation" @click="mobileMenuOpen = true">
         <AppIcon name="menu" :size="22" />
@@ -164,7 +173,7 @@ onUnmounted(() => {
     </el-drawer>
     <main>
       <KeepAlive
-        :include="['search', 'charts', 'discover', 'playlists', 'downloads']"
+        :include="['search', 'charts', 'discover', 'favorites', 'playlists', 'downloads']"
       >
         <component
           :is="routeComponent"
@@ -230,6 +239,9 @@ onUnmounted(() => {
   gap: 10px;
   padding: 0 16px;
 }
+.desktop-header {
+  display: none;
+}
 .mobile-header > .app-icon { color: var(--green); }
 .menu-toggle {
   display: grid;
@@ -287,12 +299,77 @@ onUnmounted(() => {
   }
 }
 @media (min-width: 701px) {
-  .app-shell > main {
-    --player-scroll-clearance: calc(var(--desktop-player-bar-height) + var(--desktop-player-bottom));
+  .app-shell {
+    grid-template-rows: 56px minmax(0, 1fr) auto;
+    column-gap: 4px;
+    padding: 0 12px 12px 0;
+    box-sizing: border-box;
+    background: var(--desktop-shell-background);
   }
 
-  .app-shell > main:not(:has(.song-table, .chart-directory, .playlist-directory, .online-search, .downloads-page, .playlists-page)) {
-    padding-bottom: var(--player-scroll-clearance);
+  .app-shell > .sidebar {
+    grid-row: 1 / -1;
+    background: var(--desktop-shell-background);
+  }
+
+  .app-shell > main {
+    grid-area: 2 / 2;
+    border-radius: 0 0 8px 8px;
+    background: var(--desktop-panel-background);
+  }
+
+  .desktop-header {
+    grid-area: 1 / 2;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding-inline: 22px;
+    border-radius: 8px 8px 0 0;
+    background: var(--desktop-panel-background);
+    color: var(--day-muted);
+  }
+
+  .desktop-header > button {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    color: inherit;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .desktop-header > button:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  main :deep(.playlist-detail-actions),
+  main :deep(.search-detail-actions) {
+    align-items: center;
+    gap: 10px;
+    margin-top: 16px;
+  }
+
+  main :deep(.playlist-detail-actions .el-button),
+  main :deep(.search-detail-actions .el-button),
+  main :deep(.chart-detail-copy .chart-play-all.el-button),
+  main :deep(.detail-summary .detail-play-all.el-button) {
+    min-width: 110px;
+    width: auto;
+    height: 32px;
+    min-height: 32px;
+    padding: 0 14px;
+    border-radius: 999px;
+  }
+
+  main :deep(.playlist-detail-actions .el-button:not(.primary)),
+  main :deep(.search-detail-actions .el-button:not(.primary)) {
+    border-color: transparent;
+    background: var(--day-surface-soft);
   }
 }
 </style>

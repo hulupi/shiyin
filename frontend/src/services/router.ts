@@ -44,6 +44,7 @@ function readRoute() {
   };
 }
 export const route = ref(readRoute());
+export const canGoBack = ref(false);
 const rememberedPages = new Set(["榜单", "发现歌单", "我的歌单"]);
 const lastRoutes = new Map<string, ReturnType<typeof readRoute>>();
 
@@ -56,8 +57,10 @@ function directoryRoute(detail: ReturnType<typeof readRoute>) {
 
 function syncRoute() {
   const next = readRoute();
+  canGoBack.value = !isAndroidOnline && Boolean(window.history.state?.shiyinRouteBack || next.id);
   if (rememberedPages.has(next.page)) {
-    lastRoutes.set(next.page, isAndroidOnline && next.id ? directoryRoute(next) : next);
+    const rememberDirectory = isAndroidOnline || next.page === "榜单" || next.page === "发现歌单";
+    lastRoutes.set(next.page, rememberDirectory && next.id ? directoryRoute(next) : next);
   }
   route.value = next;
 }
@@ -82,9 +85,29 @@ export function navigate(
   const search = new URLSearchParams(query).toString();
   const hash = "#/" + path + detail + (search ? "?" + search : "");
   if (window.location.hash === hash) return;
-  window.history[replace || isAndroidOnline ? "replaceState" : "pushState"](null, "", hash);
+  if (replace || isAndroidOnline) {
+    window.history.replaceState(window.history.state, "", hash);
+  } else {
+    window.history.pushState({ shiyinRouteBack: true }, "", hash);
+  }
   syncRoute();
 }
+
+export function goBack() {
+  if (!canGoBack.value) return false;
+  if (window.history.state?.shiyinRouteBack) {
+    window.history.back();
+  } else {
+    const { page, platform, query } = directoryRoute(route.value);
+    navigate(page, platform, "", query, true);
+  }
+  return true;
+}
+
+export function backFromDetailRoute() {
+  return Boolean(route.value.id) && goBack();
+}
+
 export function backFromAndroidDetail() {
   const current = route.value;
   if (!current.id || !rememberedPages.has(current.page)) return false;

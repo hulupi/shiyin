@@ -259,7 +259,7 @@ onUnmounted(() => {
               type="primary"
               :disabled="!tracks.length"
               @click="playList(tracks[0], tracks)"
-              ><AppIcon name="play" :size="14" />播放全部</el-button
+              ><AppIcon name="play" :size="14" />播放</el-button
             >
           </div>
         </div>

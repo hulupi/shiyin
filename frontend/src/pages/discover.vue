@@ -14,7 +14,7 @@ import { isAndroidOnline } from "../services/platform";
 import { loadPlaybackList } from "../services/playbackList";
 import AppIcon from "../components/AppIcon.vue";
 import SongTable from "../components/SongTable.vue";
-import ImportPlaylistButton from "../components/ImportPlaylistButton.vue";
+import CatalogFavoriteButton from "../components/CatalogFavoriteButton.vue";
 interface Chart {
   id: string;
   name: string;
@@ -383,52 +383,52 @@ onUnmounted(() => {
       class="charts-page discovery-page"
       @scroll.capture="checkScroll"
     >
-      <div v-if="!selected" class="platform-tabs music-segmented-scroll">
-        <el-segmented
-          class="music-segmented"
-          :model-value="platform"
-          :options="platforms"
-          :props="{ value: 'id', label: 'name' }"
-          aria-label="音乐平台"
-          @change="selectPlatform"
-        />
-      </div>
-      <div v-if="!selected" class="playlist-filters">
-        <div class="playlist-sort music-segmented-scroll">
+      <div v-if="!selected" class="playlist-directory-toolbar">
+        <div class="platform-tabs music-segmented-scroll">
           <el-segmented
-            v-if="availableSorts.length"
             class="music-segmented"
-            :model-value="sort"
-            :options="availableSorts"
+            :model-value="platform"
+            :options="platforms"
             :props="{ value: 'id', label: 'name' }"
-            aria-label="歌单排序"
-            @change="changeSort"
+            aria-label="音乐平台"
+            @change="selectPlatform"
           />
         </div>
-        <el-select
-          v-if="sorts.length"
-          v-model="category"
-          filterable
-          clearable
-          :empty-values="['all']"
-          value-on-clear="all"
-          aria-label="歌单分类"
-          placeholder="全部分类"
-          class="playlist-category"
-          popper-class="playlist-category-menu"
-          :fit-input-width="false"
-          @change="changeCategory"
-          ><el-option-group
-            v-for="group in filterGroups"
-            :key="group.name"
-            :label="group.name"
-            ><el-option
-              v-for="item in group.items"
-              :key="item.id"
-              :value="item.id"
-              :label="item.name" /></el-option-group
-        ></el-select>
-        <RefreshButton :loading="loading" @click="refresh" />
+        <div class="playlist-filters">
+          <el-select
+            v-if="availableSorts.length"
+            class="playlist-sort"
+            :model-value="sort"
+            aria-label="歌单排序"
+            placeholder="排序"
+            @change="changeSort"
+          >
+            <el-option v-for="item in availableSorts" :key="item.id" :value="item.id" :label="item.name" />
+          </el-select>
+          <el-select
+            v-if="sorts.length"
+            v-model="category"
+            filterable
+            clearable
+            :empty-values="['all']"
+            value-on-clear="all"
+            aria-label="歌单分类"
+            placeholder="全部分类"
+            class="playlist-category"
+            popper-class="playlist-category-menu"
+            :fit-input-width="false"
+            @change="changeCategory"
+            ><el-option-group
+              v-for="group in filterGroups"
+              :key="group.name"
+              :label="group.name"
+              ><el-option
+                v-for="item in group.items"
+                :key="item.id"
+                :value="item.id"
+                :label="item.name" /></el-option-group
+          ></el-select>
+        </div>
       </div>
       
       <template v-if="selected">
@@ -446,13 +446,8 @@ onUnmounted(() => {
                 type="primary"
                 :disabled="!tracks.length"
                 @click="playList(tracks[0], tracks)"
-              ><AppIcon name="play" :size="14" />播放全部</el-button>
-              <ImportPlaylistButton
-                v-if="tracks.length"
-                :key="platform + ':' + selected.id"
-                :name="selected.name"
-                :source="{ platform, id: selected.id }"
-              />
+              ><AppIcon name="play" :size="14" />播放</el-button>
+              <CatalogFavoriteButton :item="{ kind: 'playlist', platform, id: selected.id, name: selected.name, image: selected.image, author: selected.update, count: total || selected.count }" />
             </div>
           </div>
         </div>
@@ -834,34 +829,41 @@ onUnmounted(() => {
   color: var(--day-muted, #8eaa98);
 }
 
+.playlist-directory-toolbar,
 .playlist-filters {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  margin: -8px 32px 18px 0;
-  flex-shrink: 0;
-}
-.playlist-category.el-select {
-  width: 200px;
-}
-.playlist-sort {
-  flex: 0 0 126px;
   min-width: 0;
 }
+.playlist-directory-toolbar {
+  gap: 10px 12px;
+  margin: 0 32px 18px 0;
+  flex-shrink: 0;
+}
+.playlist-directory-toolbar .platform-tabs {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.playlist-filters {
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}
+.playlist-category.el-select,
+.playlist-sort.el-select {
+  width: 108px;
+}
 @media (max-width: 700px) {
-  .discovery-page > .platform-tabs {
-    margin-bottom: 10px;
-  }
-  .playlist-filters {
+  .playlist-directory-toolbar {
     margin: 0 14px 12px 0;
   }
-  .playlist-category.el-select {
-    flex: 1;
-    width: auto;
-    min-width: 0;
+  .playlist-directory-toolbar .platform-tabs,
+  .playlist-filters {
+    flex-basis: 100%;
   }
 }
+.playlist-sort :deep(.el-select__wrapper),
 .playlist-category :deep(.el-select__wrapper) {
   box-sizing: border-box;
   height: 32px;

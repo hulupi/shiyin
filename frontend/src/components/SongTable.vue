@@ -4,7 +4,7 @@ import { computed, ref, watch, onMounted, onUnmounted, nextTick } from "vue";
 import { nearScrollEnd, usePageScroll } from "../stores/usePageScroll";
 import { usePagination } from "../stores/usePagination";
 import ListPagination from "./ListPagination.vue";
-import type { Track } from "../../../backend/src/contracts";
+import type { AlbumSearchResult, Track } from "../../../backend/src/contracts";
 import {
   fileSize,
   platformName,
@@ -14,7 +14,7 @@ import {
 import TrackCover from "./TrackCover.vue";
 import TrackActions from "./TrackActions.vue";
 import BatchTrackActions from "./BatchTrackActions.vue";
-import ImportPlaylistButton from "./ImportPlaylistButton.vue";
+import CatalogFavoriteButton from "./CatalogFavoriteButton.vue";
 import { requestApi as api } from "../services/api";
 import AppIcon from "./AppIcon.vue";
 const props = withDefaults(
@@ -68,6 +68,7 @@ const selectedTracks = computed(() =>
 const albumOpen = ref(false);
 const albumLoading = ref(false);
 const albumTitle = ref("");
+const album = ref<AlbumSearchResult>();
 const albumError = ref("");
 const albumTracks = ref<Track[]>([]);
 let albumRequest: AbortController | undefined;
@@ -83,6 +84,7 @@ async function openAlbum(track: Track) {
   albumOpen.value = true;
   albumLoading.value = true;
   albumTitle.value = track.album;
+  album.value = undefined;
   albumError.value = "";
   albumTracks.value = [];
   try {
@@ -90,7 +92,10 @@ async function openAlbum(track: Track) {
       "/catalog/track-album/" + encodeURIComponent(track.id),
       { signal: request.signal },
     );
-    if (!request.signal.aborted) albumTracks.value = data.tracks;
+    if (!request.signal.aborted) {
+      album.value = data.album;
+      albumTracks.value = data.tracks;
+    }
   } catch (error) {
     if (!request.signal.aborted)
       albumError.value =
@@ -496,9 +501,9 @@ function clock(seconds: number) {
         <el-button
           type="primary"
           @click="emit('play', albumTracks[0], albumTracks)"
-          >播放全部</el-button
+          >播放</el-button
         >
-        <ImportPlaylistButton :name="albumTitle" :tracks="albumTracks" />
+        <CatalogFavoriteButton v-if="album" :item="{ ...album, kind: 'album' }" />
         <BatchTrackActions :tracks="albumTracks" whole-album />
       </div>
       <SongTable

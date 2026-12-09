@@ -69,9 +69,9 @@ function remove(){
 
 <template>
   <div class="batch-track-actions">
-    <el-button :disabled="busy || !tracks.length" v-if="!isAndroidOnline" @click="download">{{ wholeAlbum ? "下载整张专辑" : "批量下载" }}</el-button>
+    <el-button :disabled="busy || !tracks.length" v-if="!isAndroidOnline" @click="download">{{ wholeAlbum ? "下载专辑" : "批量下载" }}</el-button>
     <el-button v-if="removeFromPlaylist" :disabled="busy || !tracks.length" @click="removePlaylistTracks">从歌单移除</el-button>
-    <el-button v-else :disabled="busy || !tracks.length" @click="choose">加入歌单</el-button>
+    <el-button v-else-if="!wholeAlbum" :disabled="busy || !tracks.length" @click="choose">加入歌单</el-button>
     <el-button v-if="removeFavorites" :disabled="busy || !tracks.length" @click="remove">取消收藏</el-button>
     <PlaylistDialog v-model="choosing" title="加入歌单" width="min(420px, 92vw)" append-to-body>
       <el-select v-model="playlistId" aria-label="选择歌单">

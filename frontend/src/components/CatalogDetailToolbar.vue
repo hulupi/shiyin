@@ -2,7 +2,7 @@
 import { nextTick, ref, watch } from "vue";
 import AppIcon from "./AppIcon.vue";
 import RefreshButton from "./RefreshButton.vue";
-import { navigate } from "../services/router";
+import { backFromDetailRoute, navigate } from "../services/router";
 
 const props = defineProps<{ loading: boolean; backLabel: string; inlineSearch?: boolean }>();
 const emit = defineEmits<{ back: []; refresh: []; search: [keyword: string] }>();
@@ -19,6 +19,10 @@ async function refresh() {
 }
 
 const toolbarKeyword = ref("");
+function goBack() {
+  if (props.inlineSearch || !backFromDetailRoute()) emit("back");
+}
+
 function submitToolbarSearch() {
   const q = toolbarKeyword.value.trim();
   if (!q) return;
@@ -28,11 +32,11 @@ function submitToolbarSearch() {
 </script>
 
 <template>
-  <button type="button" class="chart-back" :aria-label="backLabel" :title="backLabel" @click="emit('back')">
+  <button type="button" class="chart-back" :aria-label="backLabel" :title="backLabel" @click="goBack">
     <AppIcon name="back" :size="21" />
   </button>
   <RefreshButton class="chart-detail-refresh" :loading="loading && refreshing" :disabled="loading" @click="refresh" />
-  <form class="chart-toolbar-search" role="search" @submit.prevent="submitToolbarSearch">
+  <form class="chart-toolbar-search" :class="{ 'inline-search': inlineSearch }" role="search" @submit.prevent="submitToolbarSearch">
     <button type="submit" aria-label="搜索" title="搜索">
       <AppIcon name="搜索" :size="17" />
     </button>
@@ -50,6 +54,11 @@ function submitToolbarSearch() {
   border-radius: 10px;
   background: var(--day-surface-soft, #18201b);
   color: var(--day-muted, #b8c8be);
+}
+@media (min-width: 701px) {
+  .chart-toolbar-search {
+    display: none;
+  }
 }
 .chart-toolbar-search:focus-within {
   outline: 1px solid var(--green);
