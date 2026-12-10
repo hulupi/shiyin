@@ -10,8 +10,8 @@ let quitting = false;
 const isMac = process.platform === 'darwin';
 
 if (process.platform === 'win32') {
-  // Match the app ID used by the Windows installer and its shortcuts.
-  app.setAppUserModelId('com.shiyin.desktop');
+  // Keep development windows separate from installed shortcuts.
+  app.setAppUserModelId(app.isPackaged ? 'com.shiyin.desktop' : 'com.shiyin.desktop.dev');
 }
 
 function showPlayer() {
@@ -25,6 +25,9 @@ async function start() {
   const runtime = app.isPackaged
     ? path.join(process.resourcesPath, 'runtime')
     : path.join(__dirname, 'build', 'runtime');
+  const appIcon = app.isPackaged
+    ? path.join(runtime, 'tray.png')
+    : path.join(__dirname, '..', 'fpk', 'ICON_256.PNG');
   const key = randomUUID();
   const env = {
     ...process.env,
@@ -71,7 +74,7 @@ async function start() {
       trafficLightPosition: { x: 10, y: 6 },
     } : {
       frame: false,
-      icon: path.join(runtime, 'tray.png'),
+      icon: appIcon,
     }),
     autoHideMenuBar: true,
     webPreferences: {
@@ -117,7 +120,7 @@ async function start() {
       console.error('无法保存播放状态', error);
     }
   });
-  const trayIcon = nativeImage.createFromPath(path.join(runtime, isMac ? 'trayTemplate.png' : 'tray.png'));
+  const trayIcon = nativeImage.createFromPath(isMac ? path.join(runtime, 'trayTemplate.png') : appIcon);
   if (isMac) trayIcon.setTemplateImage(true);
   tray = new Tray(trayIcon);
   tray.setToolTip('拾音');

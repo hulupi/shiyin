@@ -49,6 +49,32 @@ body::after {
   outline-offset: -2px;
 }
 
+/* Chromium uses its native scrollbar when either standard property is non-auto. */
+:is(.sidebar, .content, .song-table-rows, .song-table > .table-header,
+    .chart-directory, .playlist-directory, .album-results, .settings-detail,
+    .queue-drawer .el-drawer__body) {
+  scrollbar-width: auto !important;
+  scrollbar-color: auto !important;
+}
+
+::-webkit-scrollbar:vertical {
+  width: 6px;
+}
+
+::-webkit-scrollbar-track:vertical {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb:vertical {
+  background: var(--day-scrollbar, #34513e);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-button:vertical {
+  display: none;
+  height: 0;
+}
+
 .app-shell {
   padding-block: 16px 16px !important;
 }

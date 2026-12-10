@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream, constants } from 'node:fs';
-import { realpath, access, statfs, copyFile, link, unlink, stat } from 'node:fs/promises';
+import { realpath, access, statfs, copyFile, link, open, unlink, stat } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import { parseFile } from 'music-metadata';
@@ -55,6 +55,47 @@ async function writableDirectory(input: string) {
   return root;
 }
 
+const windowsDesktop = process.platform === 'win32' && Boolean(process.env.SHIYIN_DESKTOP_KEY);
+
+async function verifyDirectoryWrite(root: string) {
+  const probe = path.join(root, `.shiyin-write-${randomUUID()}.part`);
+  const file = await open(probe, 'wx').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'EACCES' || error.code === 'EPERM' || error.code === 'EROFS') {
+      throw new Error('无法写入下载目录，请检查 Windows 账户对该目录或 SMB 共享的写入权限');
+    }
+    throw error;
+  });
+  try {
+    await file.close();
+  } finally {
+    await unlink(probe);
+  }
+}
+
+async function availableDownloadSpace(root: string) {
+  try {
+    const disk = await statfs(root);
+    return disk.bavail * disk.bsize;
+  } catch (error) {
+    // Some Windows shares permit file writes but do not report capacity.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (!windowsDesktop || !code || !['ENOTSUP', 'ENOSYS', 'EINVAL', 'EACCES', 'EPERM'].includes(code)) throw error;
+    return undefined;
+  }
+}
+
+async function publishDownload(temporary: string, destination: string) {
+  try {
+    await link(temporary, destination);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    const unsupported = code === 'ENOTSUP' || code === 'EXDEV' || code === 'EPERM';
+    const windowsShare = windowsDesktop && (code === 'ENOSYS' || code === 'EINVAL' || code === 'EACCES');
+    if (!unsupported && !windowsShare) throw error;
+    await copyFile(temporary, destination, constants.COPYFILE_EXCL);
+  }
+}
+
 async function directoryPath(id: string) {
   const directory = findStorageDirectory(id);
   if (!directory) throw new Error('保存目录已移除，请检查下载设置');
@@ -67,7 +108,9 @@ async function run(task:DownloadTask,signal:AbortSignal) {
   const activity = sourceActivity('download', { ...task, id: task.trackId }, task.quality);
   let temporary='';
   try {
-    const root=await directoryPath(task.directoryId),track=getOnlineTrack(task.trackId);const disk=await statfs(root);if(disk.bavail*disk.bsize<8*1024*1024)throw new Error('磁盘剩余空间不足');
+    const root = await directoryPath(task.directoryId), track = getOnlineTrack(task.trackId);
+    const availableSpace = await availableDownloadSpace(root);
+    if (availableSpace !== undefined && availableSpace < 8 * 1024 * 1024) throw new Error('磁盘剩余空间不足');
     temporary=path.join(root,`.shiyin-${task.id}.part`);await unlink(temporary).catch(error=>{if(error.code!=='ENOENT')throw error;});temporary='';
     Object.assign(task,{status:'resolving',error:undefined,bytes:0,total:0,actualQuality:undefined,sourceName:undefined,format:undefined});
     await save();
@@ -88,7 +131,7 @@ async function run(task:DownloadTask,signal:AbortSignal) {
         const response=await openPublicUrl(result.url,{signal});
         if(response.statusCode!==200||/text\/|json|xml/i.test(response.headers['content-type']||'')){response.destroy();throw new Error(`下载地址不是可用的音频文件（HTTP ${response.statusCode}，${response.headers['content-type']||'未知类型'}）`);}
         const total=Number(response.headers['content-length'])||0;
-        if(total>10*1024**3||total>disk.bavail*disk.bsize){response.destroy();throw new Error('文件过大或磁盘空间不足');}
+        if(total>10*1024**3||(availableSpace !== undefined && total>availableSpace)){response.destroy();throw new Error('文件过大或磁盘空间不足');}
         const chunks=response[Symbol.asyncIterator]();
         try {
           const prefix:Buffer[]=[];
@@ -150,7 +193,13 @@ async function run(task:DownloadTask,signal:AbortSignal) {
         let destination = '';
         for(let number=0;number<100;number++){
           const candidate=path.join(root,`${base}${number?` (${number+1})`:''}.${extension}`);if(!within(root,candidate))throw new Error('文件路径无效');
-          try{try{await link(temporary,candidate);}catch(error){if(!['ENOTSUP','EXDEV','EPERM'].includes((error as NodeJS.ErrnoException).code||''))throw error;await copyFile(temporary,candidate,constants.COPYFILE_EXCL);}destination=candidate;break;}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
+          try {
+            await publishDownload(temporary, candidate);
+            destination = candidate;
+            break;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          }
         }
         if(!destination)throw new Error('同名文件过多，请整理下载目录');
         await unlink(temporary);temporary='';task.path=destination;task.format=extension.toUpperCase();const finished=await stat(destination);task.bytes=finished.size;task.total=finished.size;
@@ -191,6 +240,7 @@ downloadRouter.patch('/downloads/settings', async (req, res) => {
     return res.status(400).json({ error: '无效的下载设置' });
 
   const root = directory?.trim() ? await writableDirectory(directory.trim()) : directory?.trim();
+  if (windowsDesktop && root) await verifyDirectoryWrite(root);
   const entry = root && !downloadDirectories.some(item => item.path === root)
     ? { id: randomUUID(), path: root, addedAt: new Date().toISOString() }
     : null;

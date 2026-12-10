@@ -217,6 +217,7 @@ const chooseDirectory = (window as Window & {
   desktopChooseDirectory?: (defaultPath: string) => Promise<string | null>;
 }).desktopChooseDirectory;
 const choosingDirectory = ref(false);
+const windowsDesktop = isDesktop && navigator.userAgent.includes("Windows");
 
 async function pickDirectory(target: "music" | "download") {
   if (!chooseDirectory || choosingDirectory.value) return;
@@ -242,7 +243,10 @@ function updateDownloadDirectory(path: string) {
   saveDownloadSetting("directory");
 }
 
-const musicDirectoryPlaceholder = chooseDirectory
+const networkDirectoryExample = String.raw`例如 \\NAS\Music 或 Z:\Music`;
+const musicDirectoryPlaceholder = windowsDesktop
+  ? `本机或 SMB 共享目录，${networkDirectoryExample}`
+  : chooseDirectory
   ? "请选择本机音乐文件夹"
   : isDesktop
   ? "输入本机音乐文件夹路径，例如 D:\\Music"
@@ -411,9 +415,9 @@ const musicDirectoryPlaceholder = chooseDirectory
                   <el-input
                     id="download-directory"
                     v-model="downloadSettings.directory"
-                    placeholder="留空时使用音乐库目录"
+                    :placeholder="windowsDesktop ? `支持 SMB 共享目录，${networkDirectoryExample}` : '留空时使用音乐库目录'"
                     @change="saveDownloadSetting('directory')"
-                    :readonly="!!chooseDirectory"
+                    :readonly="!!chooseDirectory && !windowsDesktop"
                     :clearable="!chooseDirectory"
                   >
                     <template v-if="chooseDirectory" #append>

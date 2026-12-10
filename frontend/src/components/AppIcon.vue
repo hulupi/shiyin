@@ -34,6 +34,8 @@ import {
   ArrowRight,
   ChevronLeft,
   ChevronDown,
+  Maximize,
+  Minimize,
   UserRound,
   EllipsisVertical,
 } from "lucide-vue-next";
@@ -73,6 +75,8 @@ const icons: Record<string, Component> = {
   refresh: RefreshCw,
   back: ChevronLeft,
   collapse: ChevronDown,
+  expand: Maximize,
+  contract: Minimize,
   artist: UserRound,
   moreVertical: EllipsisVertical,
   plus: Plus,

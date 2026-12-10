@@ -151,6 +151,7 @@ watch(artwork, (url) => {
 });
 
 const mobileNowPlaying = ref(false);
+const lyricsPlayerHost = ref<HTMLElement | null>(null);
 const mobilePlayerPresented = ref(false);
 const fullLyricView = ref(false);
 const defaultCoverColors = {
@@ -1409,7 +1410,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
         class="close-lyrics icon-button"
         :aria-label="mobileNowPlaying ? (fullLyricView ? '返回封面' : '收起播放器') : '关闭歌词'"
         @click="dismissLyrics"
-      ><AppIcon v-if="mobileNowPlaying" :name="fullLyricView ? 'close' : 'collapse'" :size="26" /><span v-else>×</span></el-button>
+      ><AppIcon :name="mobileNowPlaying && fullLyricView ? 'close' : 'collapse'" :size="26" /></el-button>
       <div v-if="mobileNowPlaying && current" class="lyric-track-actions">
         <el-button
           class="icon-button"
@@ -1430,7 +1431,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
           @navigate="navigateFromTrackAction"
         />
       </div>
-      <div class="lyrics-workspace">
+      <div class="lyrics-workspace" :class="{ 'desktop-lyrics-workspace': !mobileNowPlaying }">
         <div class="lyric-art">
           <div class="lyric-info">
             <div ref="swipeCard" class="lyric-swipe-card">
@@ -1442,7 +1443,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
                   alt="歌曲封面"
                 /><AppIcon v-else name="music" :size="24" />
               </div>
-              <div class="lyric-track-copy">
+              <div v-if="mobileNowPlaying" class="lyric-track-copy">
                 <h1>{{ current?.title || "还没有播放歌曲" }}</h1>
                 <p>{{ current?.artist || "选择音乐，开始聆听" }}</p>
               </div>
@@ -1471,7 +1472,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
               </button>
             </div>
           </div>
-          <div class="lyric-transport">
+          <div v-if="mobileNowPlaying" class="lyric-transport">
             <el-button
               class="icon-button"
               :aria-label="playbackMode"
@@ -1504,19 +1505,6 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
               ><AppIcon name="next"
             /></el-button>
             <el-button
-              v-if="!mobileNowPlaying"
-              class="icon-button"
-              :disabled="!current"
-              :class="{
-                liked: current && isSongFavorite(current),
-              }"
-              aria-label="收藏当前歌曲"
-              @click="current && favorite(current)"
-              text
-              ><AppIcon name="heart" :fill="current && isSongFavorite(current) ? 'currentColor' : 'none'"
-            /></el-button>
-            <el-button
-              v-if="mobileNowPlaying"
               class="icon-button"
               aria-label="播放队列"
               aria-haspopup="dialog"
@@ -1538,6 +1526,10 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
           </div>
         </div>
         <div v-show="!mobileNowPlaying || fullLyricView" class="lyrics-column">
+          <div v-if="!mobileNowPlaying" class="lyric-track-copy">
+            <h1>{{ current?.title || "还没有播放歌曲" }}</h1>
+            <p>{{ current?.artist || "选择音乐，开始聆听" }}</p>
+          </div>
           <div
             ref="lyricContainer"
             class="lyric-scroll"
@@ -1554,7 +1546,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
             >
           </div>
         </div>
-        <div class="lyric-timeline">
+        <div v-if="mobileNowPlaying" class="lyric-timeline">
           <canvas
             ref="lyricSpectrumCanvas"
             class="lyric-spectrum"
@@ -1575,9 +1567,10 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
         </div>
       </div>
     </section>
+    <div v-if="!mobileNowPlaying" ref="lyricsPlayerHost" class="lyrics-player-host"></div>
   </el-dialog>
+  <Teleport :to="lyricsPlayerHost || 'body'" :disabled="!showLyrics || mobileNowPlaying || !lyricsPlayerHost">
   <footer
-    v-show="!showLyrics || mobileNowPlaying"
     class="player"
     :style="{ '--player-progress': `${duration > 0 ? Math.min(100, Math.max(0, progress / duration * 100)) : 0}%` }"
   >
@@ -1615,11 +1608,16 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
     <button
       type="button"
       class="open-lyrics"
-      aria-label="打开歌词模式"
+      :aria-label="showLyrics ? '退出全屏歌词' : '打开全屏歌词'"
       aria-haspopup="dialog"
-      :title="playbackSource || '打开歌词模式'"
-      @click="showLyrics = true"
-    ></button>
+      :aria-expanded="showLyrics"
+      :title="showLyrics ? '退出全屏歌词' : '打开全屏歌词'"
+      @click="showLyrics = !showLyrics"
+    >
+      <span class="cover-mode-indicator" aria-hidden="true">
+        <AppIcon :name="showLyrics ? 'contract' : 'expand'" :size="20" />
+      </span>
+    </button>
     <div class="controls">
       <el-button
         class="icon-button mode-button"
@@ -1697,6 +1695,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
       />
     </div>
   </footer>
+  </Teleport>
   <audio
     v-if="!isAndroidOnline"
     ref="audio"
@@ -1938,13 +1937,6 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
   overflow: hidden;
 }
 
-.close-lyrics {
-  position: absolute;
-  right: 30px;
-  top: 25px;
-  font-size: 30px;
-}
-
 .large-cover {
   width: min(30vw, 320px);
   aspect-ratio: 1;
@@ -2118,10 +2110,6 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
     font-size: 17px;
   }
 
-  .close-lyrics {
-    right: 12px;
-    top: 13px;
-  }
 }
 
 
@@ -2146,9 +2134,12 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
   padding-block: min(25vh, 180px);
   overscroll-behavior: contain;
   overflow-anchor: none;
-  scrollbar-width: thin;
-  scrollbar-color: var(--day-scrollbar, #34513e) transparent;
+  scrollbar-width: none;
   position: relative;
+}
+
+.lyric-scroll::-webkit-scrollbar {
+  display: none;
 }
 
 .lyric-scroll button {
@@ -2283,7 +2274,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
   white-space: nowrap;
 }
 
-.app-shell > .player {
+:is(.app-shell, .lyrics-player-host) > .player {
   position: fixed;
   inset: auto 0 0;
   width: 100%;
@@ -2481,7 +2472,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
     height: calc(100dvh - 132px);
   }
 }
-.app-shell > .player {
+:is(.app-shell, .lyrics-player-host) > .player {
   height: 76px;
   padding: 0 20px;
   gap: 18px;
@@ -2582,6 +2573,29 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
 .player .open-lyrics:focus-visible {
   outline: 2px solid var(--green);
   outline-offset: 2px;
+}
+.cover-mode-indicator {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: rgb(0 0 0 / 52%);
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+.player .open-lyrics .cover-mode-indicator {
+  inset-inline-end: auto;
+  width: var(--cover-size);
+  height: var(--cover-size);
+  top: 50%;
+  transform: translateY(-50%);
+  border-radius: 50%;
+}
+.open-lyrics:is(:hover, :focus-visible) .cover-mode-indicator {
+  opacity: 1;
 }
 .player .track-details {
   display: flex;
@@ -2742,6 +2756,36 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
   column-gap: 90px;
   row-gap: 24px;
 }
+.desktop-lyrics-workspace {
+  align-self: center;
+  width: min(1080px, 100%);
+  height: min(100%, 360px, 47dvh);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  grid-template-rows: minmax(0, 1fr);
+  column-gap: clamp(32px, 7vw, 90px);
+}
+.desktop-lyrics-workspace .lyrics-column {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.desktop-lyrics-workspace .lyric-track-copy {
+  padding-inline: 12px;
+}
+.desktop-lyrics-workspace .lyric-track-copy h1 {
+  font-size: 22px;
+  overflow-wrap: anywhere;
+}
+.desktop-lyrics-workspace .lyric-track-copy p {
+  margin-top: 4px;
+  color: var(--day-muted);
+}
+:global(.lyrics-dialog .el-dialog__body:has(.lyrics-player-host)) {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+.lyrics-player-host {
+  min-width: 0;
+}
 .lyrics-workspace .lyric-art {
   align-self: center;
   min-width: 0;
@@ -2749,6 +2793,13 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
 .lyrics-workspace .large-cover {
   width: min(100%, 320px, 36dvh);
   margin-bottom: 22px;
+}
+.desktop-lyrics-workspace .lyric-art {
+  align-self: start;
+}
+.desktop-lyrics-workspace .large-cover {
+  width: min(100%, 360px, 47dvh);
+  margin: 0 auto;
 }
 .lyrics-workspace .lyric-art h1 {
   font-size: 26px;
@@ -2810,8 +2861,8 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
 }
 :global(.lyrics-dialog .close-lyrics) {
   position: absolute;
-  right: 24px;
-  top: 18px;
+  left: 24px;
+  top: 16px;
   z-index: 1;
 }
 @media (max-width: 700px) {
@@ -2821,7 +2872,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
   }
   :global(.lyrics-dialog .close-lyrics) {
     top: calc(10px + env(safe-area-inset-top, 0px));
-    right: 12px;
+    left: 12px;
     width: 40px;
     height: 40px;
   }
@@ -2991,7 +3042,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
 }
 
 @media (min-width: 701px) {
-  .app-shell > .player {
+  :is(.app-shell, .lyrics-player-host) > .player {
     position: relative;
     inset: auto;
     grid-area: 3 / 2;
@@ -3007,6 +3058,13 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
     border-radius: 8px;
     background: var(--desktop-panel-background);
     box-shadow: none;
+  }
+
+  .lyrics-player-host > .player {
+    grid-area: auto;
+    margin: 0;
+    border-radius: 0;
+    background: var(--day-surface-soft, #101a14);
   }
 
   .player .audio-spectrum {
