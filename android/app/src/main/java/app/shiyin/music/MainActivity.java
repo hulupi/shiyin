@@ -15,6 +15,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ShiyinPlayback.class);
         registerPlugin(ShiyinFavorites.class);
         registerPlugin(ShiyinSystemBars.class);
+        registerPlugin(ShiyinSmb.class);
         super.onCreate(savedInstanceState);
         getWindow().setBackgroundDrawableResource(R.color.shiyin_launch_background);
         if (bridge != null) applyInsetHandling();

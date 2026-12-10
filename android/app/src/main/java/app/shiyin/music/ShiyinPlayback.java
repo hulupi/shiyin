@@ -76,7 +76,10 @@ public final class ShiyinPlayback extends Plugin {
         String key = offline && ShiyinPlaybackService.active != null
             ? ShiyinPlaybackService.active.cachedAudio(trackId, quality) : null;
         if (offline && key == null) return null;
-        Uri uri = offline ? ShiyinAudioCache.OFFLINE_URI : ShiyinNetwork.mediaUri(call.getString("path", ""));
+        String mediaPath = call.getString("path", "");
+        Uri uri = offline ? ShiyinAudioCache.OFFLINE_URI
+            : mediaPath.startsWith(ShiyinSmb.SCHEME + "://") || mediaPath.startsWith("content://") ? Uri.parse(mediaPath)
+            : ShiyinNetwork.mediaUri(mediaPath);
         if (!offline && !quality.isEmpty()) key = ShiyinAudioCache.streamKey(trackId, quality, uri);
         Bundle extras = new Bundle();
         extras.putString(ShiyinPlaybackService.TRACK_ID, call.getString("trackId", ""));

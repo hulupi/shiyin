@@ -7,6 +7,7 @@ import { isAndroidWifi, loadArtworkForSampling } from "../android/network";
 import { cachedKuwoArtwork } from "../android/artwork";
 import { useTrackArtwork } from "../stores/useTrackArtwork";
 import { androidPlayback, type AndroidPlaybackItem, type AndroidPlaybackState } from "../android/playback";
+import { androidFileUrl, matchingAndroidTrack } from "../android/smb";
 import { playerBarColors } from "../stores/theme";
 import { isAndroidOnline } from "../services/platform";
 import { appUrl } from "../services/urls";
@@ -533,7 +534,7 @@ function prefetchOrder(after: Track) {
 }
 
 async function syncServiceQueue() {
-  if (!isAndroidOnline || !nativeId) return;
+  if (!isAndroidOnline || !nativeId || androidFileUrl(playbackUrl.value)) return;
   const owner = nativeId;
   const { findOnlineTrack } = await import('../../../backend/src/modules/catalog/service');
   if (nativeId !== owner) return;
@@ -954,12 +955,16 @@ async function play(track: Track, replace = true, retry = false, position?: numb
   audioReady.catch(() => {});
   resolving.value = true;
   try {
+    const localTrack = isAndroidOnline
+      ? track.online ? (!retry ? matchingAndroidTrack(track) : undefined) : track
+      : undefined;
+    const localUrl = androidFileUrl(localTrack?.fileLocation);
     let lyricUrl = "/tracks/" + encodeURIComponent(track.id) + "/lyrics";
-    const cacheQuality = isAndroidOnline && track.online
+    const cacheQuality = isAndroidOnline && track.online && !localUrl
       ? (await isAndroidWifi() ? wifiQuality.value : nonWifiQuality.value)
       : undefined;
     if (request !== lyricRequest) return;
-    if (cacheQuality && !retry) {
+    if (cacheQuality && !retry && !localUrl) {
       const item = nativeItem(track, "");
       nativeId = item.id;
       buffering.value = true;
@@ -978,7 +983,11 @@ async function play(track: Track, replace = true, retry = false, position?: numb
       nativeId = "";
       buffering.value = false;
     }
-    if (track.online) {
+    if (localUrl) {
+      playbackSource.value = localUrl.startsWith("shiyin-smb://") ? "SMB 共享" : "手机目录";
+      playbackQuality.value = variantQualityName(preferredVariant(localTrack!));
+      playbackUrl.value = localUrl;
+    } else if (track.online) {
       const result = await requestOnlinePlayback(track, controller.signal, failedSources, retry, playbackActivityId, cacheQuality ?? quality);
       if (request !== lyricRequest) return;
       usedSourceId = result.sourceId || "";
@@ -1002,7 +1011,7 @@ async function play(track: Track, replace = true, retry = false, position?: numb
       const item = nativeItem(track, playbackUrl.value);
       nativeId = item.id;
       buffering.value = true;
-      await androidPlayback.start({ ...item, cacheQuality, position: position ?? 0, volume: volume.value });
+      await androidPlayback.start({ ...item, cacheQuality: localUrl ? undefined : cacheQuality, position: position ?? 0, volume: volume.value });
       await syncServiceQueue();
       if (request === lyricRequest) restorePosition = undefined;
     } else if (audio.value) {
@@ -1010,12 +1019,16 @@ async function play(track: Track, replace = true, retry = false, position?: numb
       await mediaControl.play(audio.value);
     }
     if (request !== lyricRequest) return;
-    updateLyrics(lyricUrl, request, controller.signal);
+    if (!localUrl) updateLyrics(lyricUrl, request, controller.signal);
     if (track.online) void refresh();
   } catch (e) {
     if (!controller.signal.aborted && request === lyricRequest) {
       buffering.value = false;
       if (isAndroidOnline) nativeId = "";
+      if (isAndroidOnline && track.online && androidFileUrl(playbackUrl.value)) {
+        void play(track, false, true, position);
+        return;
+      }
       const unsupportedAudio = e instanceof Error && e.name === "NotSupportedError";
       if (!isAndroidOnline && track.online && playbackUrl.value && unsupportedAudio) {
         if (usedSourceId) {
@@ -1092,6 +1105,10 @@ function playbackError() {
   buffering.value = false;
   if (resolving.value || !playbackUrl.value || !current.value) return;
   playing.value = false;
+  if (isAndroidOnline && current.value.online && androidFileUrl(playbackUrl.value)) {
+    void play(current.value, false, true, progress.value);
+    return;
+  }
   if (isAndroidOnline && current.value.online && usedSourceId && !refreshedSource) {
     refreshedSource = true;
     notice.value = "音频连接中断，正在重新取链…";

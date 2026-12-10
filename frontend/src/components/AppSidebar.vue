@@ -4,6 +4,7 @@ import { currentPage as page } from "../services/router";
 import { library } from "../stores/library";
 import AppIcon from "./AppIcon.vue";
 import { isAndroidOnline } from "../services/platform";
+import { androidMusicTracks } from "../android/smb";
 const props = defineProps<{ mobileDrawer?: boolean }>();
 const emit = defineEmits<{ navigate: [] }>();
 const menus = computed(() => [
@@ -18,7 +19,7 @@ const menus = computed(() => [
   "播放历史",
   "设置",
 ].filter(name => (props.mobileDrawer || name !== "搜索")
-  && (!isAndroidOnline || !["本地音乐", "下载管理"].includes(name))));
+  && (!isAndroidOnline || name !== "下载管理")));
 </script>
 <template>
   <aside class="sidebar" :class="{ 'mobile-drawer': mobileDrawer }">
@@ -37,7 +38,7 @@ const menus = computed(() => [
           name
         }}</span
         ><i v-if="name === '本地音乐'">{{
-          library.tracks.length
+          isAndroidOnline ? androidMusicTracks.length : library.tracks.length
         }}</i></el-button
       >
     </nav>

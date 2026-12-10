@@ -9,6 +9,7 @@ import SourceManager from "../components/SourceManager.vue";
 import SourceActivity from "../components/SourceActivity.vue";
 import BackupSettings from "../components/BackupSettings.vue";
 import ChartSettings from "../components/ChartSettings.vue";
+import AndroidSmbSettings from "../components/AndroidSmbSettings.vue";
 import { theme } from "../stores/theme";
 import { playbackDownloadSettings, type PlaybackDownloadSettings } from "../stores/playbackDownload";
 import appLogo from "../../../fpk/ICON_256.PNG?url";
@@ -278,6 +279,10 @@ const musicDirectoryPlaceholder = windowsDesktop
       </header>
       <div ref="detail" class="settings-detail" tabindex="0" role="region" aria-label="当前设置">
         <div v-show="activeSection === 'general'" class="general-settings">
+          <section v-if="isAndroidOnline" class="settings-panel">
+            <div class="section-heading"><h2>音乐存储目录</h2></div>
+            <AndroidSmbSettings />
+          </section>
           <section v-if="!isAndroidOnline" class="settings-panel">
             <div class="section-heading"><h2>存储目录</h2></div>
             <el-form

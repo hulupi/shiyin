@@ -121,7 +121,7 @@ public final class ShiyinPlaybackService extends MediaSessionService {
             .setUpstreamDataSourceFactory(new DefaultDataSource.Factory(this, network))
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
         ExoPlayer player = new ExoPlayer.Builder(this)
-            .setMediaSourceFactory(new DefaultMediaSourceFactory(cachedNetwork))
+            .setMediaSourceFactory(new DefaultMediaSourceFactory(ShiyinSmb.mediaFactory(cachedNetwork)))
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)

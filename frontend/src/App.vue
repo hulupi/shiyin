@@ -25,6 +25,7 @@ import {
 import { requestApi } from "./services/api";
 import { notify, reportError } from "./services/feedback";
 import { isAndroidOnline } from "./services/platform";
+import { androidFileUrl, restoreAndroidMusic } from "./android/smb";
 import AppSidebar from "./components/AppSidebar.vue";
 import AppIcon from "./components/AppIcon.vue";
 import DesktopSearch from "./components/DesktopSearch.vue";
@@ -126,13 +127,16 @@ const player = ref<InstanceType<typeof MusicPlayer>>();
 provide(pausePlaybackKey, () => player.value?.pause());
 watch(page, () => { mobileMenuOpen.value = false; });
 function play(track: Track, list: Track[]) {
-  if (!isAndroidOnline || track.online) player.value?.play(track, isAndroidOnline ? list.filter(item => item.online) : list);
+  if (!isAndroidOnline || track.online || androidFileUrl(track.fileLocation)) {
+    player.value?.play(track, isAndroidOnline ? list.filter(item => item.online || androidFileUrl(item.fileLocation)) : list);
+  }
 }
 function enqueue(track: Track, next = false) {
-  if (!isAndroidOnline || track.online) player.value?.enqueue(track, next);
+  if (!isAndroidOnline || track.online || androidFileUrl(track.fileLocation)) player.value?.enqueue(track, next);
 }
 let timer: ReturnType<typeof setInterval>;
 onMounted(async () => {
+  if (isAndroidOnline) restoreAndroidMusic();
   await Promise.all([
     refreshLibrary(),
     requestApi("/sources/settings")

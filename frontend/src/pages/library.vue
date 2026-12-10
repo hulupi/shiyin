@@ -4,6 +4,9 @@ import type { Track } from "../../../backend/src/contracts";
 import PageLayout from "../components/PageLayout.vue";
 import CollectionView from "../components/CollectionView.vue";
 import { library, scanLibrary } from "../stores/library";
+import { isAndroidOnline } from "../services/platform";
+import { androidMusicDirectory, androidMusicScanning, androidMusicTracks, scanAndroidMusic } from "../android/smb";
+import { navigate } from "../services/router";
 defineProps<{ currentId?: string; playing: boolean; favoriteIds: string[] }>();
 const emit = defineEmits<{
   play: [track: Track, list: Track[]];
@@ -14,7 +17,13 @@ const emit = defineEmits<{
 }>();
 const query = ref("");
 const sort = ref<"default" | "added-desc" | "added-asc" | "modified-desc">("added-desc");
-const collection = computed(() => library.value.tracks);
+const collection = computed(() => isAndroidOnline ? androidMusicTracks.value : library.value.tracks);
+async function scan() {
+  if (!isAndroidOnline) return scanLibrary();
+  if (!androidMusicDirectory.value) return navigate("设置");
+  try { await scanAndroidMusic(); }
+  catch (reason) { emit("notify", reason instanceof Error ? reason.message : "无法扫描音乐目录"); }
+}
 const tracks = computed(() => {
   const keyword = query.value.trim().toLowerCase();
   const filtered = keyword
@@ -49,16 +58,16 @@ const tracks = computed(() => {
       :current-id="currentId"
       :playing="playing"
       :favorite-ids="favoriteIds"
-      :scan-running="library.scan.running"
-      :scanned="library.scan.scanned"
+      :scan-running="isAndroidOnline ? androidMusicScanning : library.scan.running"
+      :scanned="isAndroidOnline ? collection.length : library.scan.scanned"
       @play="(track, list) => emit('play', track, list)"
       @favorite="emit('favorite', $event)"
       @enqueue="(track, next) => emit('enqueue', track, next)"
       @notify="emit('notify', $event)"
       @navigate="emit('navigate', $event)"
       local
-      :directory-count="library.directories.length"
-      @scan="scanLibrary()"
+      :directory-count="isAndroidOnline ? Number(Boolean(androidMusicDirectory)) : library.directories.length"
+      @scan="scan"
     >
       <template #sort>
         <el-select v-model="sort" aria-label="本地音乐排序" class="library-sort">

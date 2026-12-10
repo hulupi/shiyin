@@ -96,7 +96,7 @@ const entries = computed(() => [
         : "下载文件",
     icon: "下载管理",
   }] : []),
-  ...(!props.track.online
+  ...(!props.track.online && !isAndroidOnline
     ? [{ id: "deleteFile", name: "删除文件", icon: "trash" }]
     : []),
   ...(props.removable

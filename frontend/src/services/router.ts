@@ -3,7 +3,7 @@ import { computed, ref, shallowRef } from "vue";
 import { isAndroidOnline } from "./platform";
 
 const defaultPage = isAndroidOnline ? "榜单" : "本地音乐";
-const unavailable = new Set(isAndroidOnline ? ["本地音乐", "下载管理"] : []);
+const unavailable = new Set(isAndroidOnline ? ["下载管理"] : []);
 
 export const routeNames: Record<string, string> = {
   首页: "home",
