@@ -61,12 +61,19 @@ final class ShiyinDownloadTags {
         byte[] signature = read(input, 12);
         ByteBuffer bytes = ByteBuffer.wrap(signature);
         int magic = bytes.getInt();
-        if (magic == 0x664c6143) return new AudioFormat("flac", "audio/flac", offset);
+        if (magic == 0x664c6143) {
+            if ((signature[4] & 127) != 0 || (bytes.getInt(4) & 0xffffff) != 34 ||
+                    input.length() - offset < 42) return null;
+            return new AudioFormat("flac", "audio/flac", offset);
+        }
         if (bytes.getInt(4) == 0x66747970) return new AudioFormat("m4a", "audio/mp4", offset);
         if (magic == 0x4f676753) return new AudioFormat("ogg", "audio/ogg", offset);
         if (magic == 0x52494646 && bytes.getInt(8) == 0x57415645) return new AudioFormat("wav", "audio/wav", offset);
         if ((signature[0] & 255) == 255 && (signature[1] & 224) == 224) {
-            if ((signature[1] & 6) != 0) return new AudioFormat("mp3", "audio/mpeg", offset);
+            if ((signature[1] & 6) == 2 && (signature[1] & 24) != 8 &&
+                    (signature[2] & 0xf0) != 0xf0 && (signature[2] & 12) != 12) {
+                return new AudioFormat("mp3", "audio/mpeg", offset);
+            }
             if ((signature[1] & 0xf6) == 0xf0) return new AudioFormat("aac", "audio/aac", offset);
         }
         return null;

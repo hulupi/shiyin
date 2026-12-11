@@ -2,7 +2,7 @@
 import PlaylistDialog from "./PlaylistDialog.vue";
 import { isAndroidOnline } from "../services/platform";
 import { downloadAndroidTrack } from "../android/download";
-import { androidMusicDirectory } from "../android/smb";
+import { androidMusicDirectory, canDeleteAndroidTrack, deleteAndroidMusicTrack } from "../android/smb";
 import { ref } from "vue";
 import { ElMessage } from "element-plus";
 import type { Track } from "../../../backend/src/contracts";
@@ -35,7 +35,8 @@ function download(){
       const tracks = [...new Map(downloadableTracks().map(track => [track.id, track])).values()];
       const directory = androidMusicDirectory.value;
       if (!directory) throw new Error("请先在音乐存储目录中选择扫描文件夹");
-      if (!tracks.length || !(await confirmAction(`将下载 ${tracks.length} 首歌曲到当前扫描目录「${directory.name}」。`, "确认批量下载"))) return;
+      const hasWebDav = tracks.some(track => track.directoryId === "desktop-webdav");
+    if (!tracks.length || !(await confirmAction(`将下载 ${tracks.length} 首歌曲到当前扫描目录「${directory.name}」。`, "确认批量下载"))) return;
       let saved = 0;
       let cancelled = 0;
       let skipped = 0;
@@ -89,14 +90,17 @@ function removePlaylistTracks() {
   });
 }
 const deletableTracks = () => props.tracks.filter(track =>
-  !isAndroidOnline && !track.online && track.directoryId !== "desktop-webdav",
+  !track.online && (!isAndroidOnline || canDeleteAndroidTrack(track)),
 );
 
 function deleteFiles() {
   return run(async () => {
     const tracks = deletableTracks();
+    const hasWebDav = tracks.some(track => track.directoryId === "desktop-webdav");
     if (!tracks.length || !(await confirmAction(
-      `永久删除选中的 ${tracks.length} 首歌曲文件及专属歌词和封面？`,
+      `永久删除选中的 ${tracks.length} 首歌曲文件？` + (isAndroidOnline ? "同名歌词和封面会保留。" : hasWebDav
+        ? "WebDAV 同名歌词和封面会保留，本机专属歌词和封面会一并删除。"
+        : "专属歌词和封面会一并删除。"),
       "批量删除",
     ))) return;
     let deleted = 0;
@@ -104,7 +108,8 @@ function deleteFiles() {
     for (const track of tracks) {
       window.dispatchEvent(new CustomEvent("track-file-deleting", { detail: track.id }));
       try {
-        const result = await api("/tracks/" + encodeURIComponent(track.id) + "/file", { method: "DELETE" });
+        const result = isAndroidOnline ? await deleteAndroidMusicTrack(track)
+          : await api("/tracks/" + encodeURIComponent(track.id) + "/file", { method: "DELETE" });
         window.dispatchEvent(new CustomEvent("track-file-deleted", { detail: track.id }));
         deleted++;
         warning ||= result.warnings?.[0] || "";

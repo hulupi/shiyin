@@ -65,8 +65,8 @@ watch(
           ><AppIcon name="play" :size="15" />播放</el-button
         ><RefreshButton
           v-if="local"
-          label="扫描目录"
-          :disabled="!directoryCount"
+          class="library-refresh-button"
+          label="重新扫描当前音乐目录"
           :loading="scanRunning"
           @click="emit('scan')"
         />

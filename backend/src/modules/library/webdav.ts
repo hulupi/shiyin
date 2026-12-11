@@ -8,6 +8,7 @@ import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import type { Request, Response } from 'express';
 import { createClient } from 'webdav';
 import { parseStream } from 'music-metadata';
+import { embeddedLyrics } from '../lyrics/embedded.js';
 import { loadSetting, saveSetting } from '../../db/database.js';
 import type { StoredTrack } from '../../db/store.js';
 import { filenameIdentity } from './filename.js';
@@ -83,19 +84,53 @@ function fileRequest(connection: Connection, file: string) {
   return { url, headers };
 }
 
-export async function readWebDavTags(connection: Connection, track: StoredTrack, signal?: AbortSignal) {
+export async function uploadWebDavAudio(connection: Connection, file: string, input: string, signal: AbortSignal) {
+  const { url, headers } = fileRequest(connection, file);
+  headers.set('Content-Length', String((await stat(input)).size));
+  headers.set('If-None-Match', '*');
+  const body = createReadStream(input);
   try {
-    return await parseWebDavTags(connection, track, false, signal);
+    const options = {
+      method: 'PUT', headers, body: body as unknown as RequestInit['body'], duplex: 'half',
+      redirect: 'error' as const, signal: AbortSignal.any([signal, AbortSignal.timeout(600000)]),
+    };
+    const response = await fetch(url, options);
+    await response.body?.cancel();
+    if (response.status === 412) return false;
+    if (!response.ok) throw new Error('WebDAV 上传失败（HTTP ' + response.status + '）');
+    return true;
+  } finally {
+    body.destroy();
+  }
+}
+
+export async function readWebDavTags(connection: Connection, track: StoredTrack, signal?: AbortSignal) {
+  let metadata;
+  let skipCovers = false;
+  try {
+    metadata = await parseWebDavTags(connection, track, skipCovers, signal);
   } catch (error) {
     signal?.throwIfAborted();
     if (!(error instanceof WebDavTagParseError)) throw error;
-    return parseWebDavTags(connection, track, true, signal);
+    skipCovers = true;
+    metadata = await parseWebDavTags(connection, track, skipCovers, signal);
   }
+  const { common, format } = metadata;
+  return {
+    title: common.title?.trim() || track.title,
+    artist: common.artist?.trim() || track.artist,
+    album: common.album?.trim() || track.album,
+    duration: format.duration ?? track.duration,
+    webDavTagged: true,
+    identityIndexed: true,
+    hasEmbeddedLyrics: Boolean(common.lyrics?.length),
+    hasEmbeddedCover: skipCovers ? undefined : Boolean(common.picture?.length),
+  };
 }
 
 class WebDavTagParseError extends Error {}
 
-async function parseWebDavTags(connection: Connection, track: StoredTrack, skipCovers: boolean, signal?: AbortSignal) {
+async function parseWebDavTags(connection: Connection, track: Pick<StoredTrack, 'path'> & { size?: number }, skipCovers: boolean, signal?: AbortSignal) {
   const { url, headers } = fileRequest(connection, track.path);
   const timeout = AbortSignal.timeout(15000);
   const response = await fetch(url, { headers, redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
@@ -105,19 +140,10 @@ async function parseWebDavTags(connection: Connection, track: StoredTrack, skipC
   }
   const stream = Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>);
   try {
-    const { common, format } = await parseStream(stream, { path: track.path, size: track.size || undefined },
+    const metadata = await parseStream(stream, { path: track.path, size: track.size || undefined },
       { skipCovers, skipPostHeaders: true });
-    if (!format.codec && !format.container) throw new Error('无法识别音频格式');
-    return {
-      title: common.title?.trim() || track.title,
-      artist: common.artist?.trim() || track.artist,
-      album: common.album?.trim() || track.album,
-      duration: format.duration ?? track.duration,
-      webDavTagged: true,
-      identityIndexed: true,
-      hasEmbeddedLyrics: Boolean(common.lyrics?.length),
-      hasEmbeddedCover: skipCovers ? undefined : Boolean(common.picture?.length),
-    };
+    if (!metadata.format.codec && !metadata.format.container) throw new Error('无法识别音频格式');
+    return metadata;
   } catch (error) {
     signal?.throwIfAborted();
     timeout.throwIfAborted();
@@ -172,22 +198,39 @@ export async function scanWebDav(
   }
 }
 
-export async function serveWebDav(track: StoredTrack, action: string, req: Request, res: Response) {
-  const connection = getWebDav();
-  const file = action === 'cover' ? track.coverPath : action === 'lyrics' ? track.lyricPath : track.path;
-  if (!connection || !file) return action === 'lyrics' ? res.json({ text: '' }) : res.sendStatus(404);
-  const { url, headers } = fileRequest(connection, file);
-  const range = req.get('range');
-  if (range && action === 'audio') headers.set('Range', range);
+async function serveEmbeddedWebDav(connection: Connection, track: Pick<StoredTrack, 'path'> & { size?: number },
+  action: 'lyrics' | 'cover', res: Response, signal: AbortSignal) {
+  const { common } = await parseWebDavTags(connection, track, action === 'lyrics', signal);
+  if (action === 'lyrics') return res.json({ text: embeddedLyrics(common.lyrics) });
+  const picture = common.picture?.[0];
+  if (!picture) return res.sendStatus(404);
+  return res.set('Content-Type', picture.format).set('Cache-Control', 'private, no-store').send(Buffer.from(picture.data));
+}
+
+export async function serveWebDav(track: Pick<StoredTrack, 'path' | 'coverPath' | 'lyricPath'> & { size?: number }, action: string, req: Request, res: Response, connection = getWebDav()) {
+  const file = action === 'cover' ? track.coverPath : ['lyrics', 'download-lyrics'].includes(action) ? track.lyricPath : track.path;
+  if (!connection) return action === 'lyrics' ? res.json({ text: '' }) : res.sendStatus(404);
   const controller = new AbortController();
   const abort = () => controller.abort();
   res.once('close', abort);
   const timeout = setTimeout(abort, 15000);
   try {
+    if (!file) {
+      if (action === 'lyrics' || action === 'cover') {
+        return await serveEmbeddedWebDav(connection, track, action, res, controller.signal);
+      }
+      return res.sendStatus(404);
+    }
+    const { url, headers } = fileRequest(connection, file);
+    const range = req.get('range');
+    if (range && action === 'audio') headers.set('Range', range);
     const response = await fetch(url, { headers, method: req.method, redirect: 'error', signal: controller.signal });
     clearTimeout(timeout);
     if (![200, 206, 416].includes(response.status)) {
       await response.body?.cancel();
+      if (response.status === 404 && (action === 'lyrics' || action === 'cover')) {
+        return await serveEmbeddedWebDav(connection, track, action, res, controller.signal);
+      }
       return res.sendStatus(response.status === 404 ? 404 : 502);
     }
     if (action === 'lyrics') {
@@ -198,7 +241,7 @@ export async function serveWebDav(track: StoredTrack, action: string, req: Reque
       return res.json({ text });
     }
     res.status(response.status).set('Cache-Control', 'private, no-store');
-    if (action === 'download') res.attachment(posix.basename(file));
+    if (action === 'download' || action === 'download-lyrics') res.attachment(posix.basename(file));
     else res.type(posix.extname(file));
     for (const header of ['content-length', 'content-range', 'accept-ranges']) {
       const value = response.headers.get(header);

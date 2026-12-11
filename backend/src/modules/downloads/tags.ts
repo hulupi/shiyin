@@ -9,6 +9,20 @@ interface Cover {bytes:Buffer;type:string}
 const MAX_METADATA=16*1024*1024;
 const uint32=(value:number,little=false)=>{const bytes=Buffer.alloc(4);little?bytes.writeUInt32LE(value):bytes.writeUInt32BE(value);return bytes;};
 async function readAt(file:Awaited<ReturnType<typeof open>>,offset:number,length:number){if(length>MAX_METADATA)throw new Error('音频标签过大');const bytes=Buffer.alloc(length);let read=0;while(read<length){const result=await file.read(bytes,read,length-read,offset+read);if(!result.bytesRead)throw new Error('音频标签不完整');read+=result.bytesRead;}return bytes;}
+export async function flacPreambleOffset(file: Awaited<ReturnType<typeof open>>) {
+  const prefix = Buffer.alloc(10);
+  const { bytesRead } = await file.read(prefix, 0, prefix.length, 0);
+  if (bytesRead >= 4 && prefix.toString('ascii', 0, 4) === 'fLaC') return 0;
+  if (bytesRead < 10 || prefix.toString('ascii', 0, 3) !== 'ID3' ||
+      prefix.subarray(6).some(byte => byte > 127)) return undefined;
+  const length = prefix.subarray(6).reduce((size, byte) => size * 128 + byte, 0);
+  const offset = 10 + length + (prefix[3] === 4 && (prefix[5] & 16) ? 10 : 0);
+  if (offset > MAX_METADATA) return undefined;
+  const signature = Buffer.alloc(4);
+  await file.read(signature, 0, 4, offset);
+  return signature.toString('ascii') === 'fLaC' ? offset : undefined;
+}
+
 async function streamWithHeader(input:string,output:string,header:Buffer,offset:number,signal:AbortSignal){await writeFile(output,header,{flag:'wx'});try{await pipeline(createReadStream(input,{start:offset}),createWriteStream(output,{flags:'a'}),{signal});}catch(error){await unlink(output).catch(()=>{});throw error;}}
 function synchronized(text:string){
   const offset=Number(/\[offset:([+-]?\d+)\]/i.exec(text)?.[1]||0);
@@ -39,15 +53,18 @@ function comments(bytes:Buffer|undefined,track:Pick<OnlineTrack, "title" | "arti
 }
 function picture(cover:Cover){const mime=Buffer.from(cover.type,'ascii');const dimensions=imageSize(cover.bytes);if(!dimensions.width||!dimensions.height)throw new Error('无法读取封面尺寸');return Buffer.concat([uint32(3),uint32(mime.length),mime,uint32(0),uint32(dimensions.width),uint32(dimensions.height),uint32(24),uint32(0),uint32(cover.bytes.length),cover.bytes]);}
 async function flac(input:string,output:string,track:Pick<OnlineTrack, "title" | "artist" | "album">,lyrics:string,cover:Cover|undefined,signal:AbortSignal){
-  const file=await open(input,'r');const blocks:{type:number;bytes:Buffer}[]=[];let offset=4,oldComments:Buffer|undefined;
+  const file=await open(input,'r');const blocks:{type:number;bytes:Buffer}[]=[];let offset=0,oldComments:Buffer|undefined,prefix=Buffer.alloc(0);
   try{
-    if((await readAt(file,0,4)).toString()!=='fLaC')throw new Error('暂不支持带前置标签的 FLAC');
+    const preamble = await flacPreambleOffset(file);
+    if (preamble === undefined) throw new Error('Invalid FLAC preamble');
+    if (preamble) prefix = await readAt(file, 0, preamble);
+    offset = preamble + 4;
     let last=false;while(!last){signal.throwIfAborted();const header=await readAt(file,offset,4);last=Boolean(header[0]&128);const type=header[0]&127,length=header.readUIntBE(1,3);offset+=4;if(offset+length>MAX_METADATA)throw new Error('FLAC 元数据过大');const bytes=await readAt(file,offset,length);offset+=length;if(type===4)oldComments=bytes;else if(type!==1&&!(type===6&&cover&&bytes.length>=4&&bytes.readUInt32BE(0)===3))blocks.push({type,bytes});}
   }finally{await file.close();}
   if(blocks[0]?.type!==0)throw new Error('FLAC 缺少音频信息块');
   blocks.push({type:4,bytes:comments(oldComments,track,lyrics)});if(cover)blocks.push({type:6,bytes:picture(cover)});
   const headers=blocks.flatMap((block,index)=>{if(block.bytes.length>0xffffff)throw new Error('FLAC 标签过大');const header=Buffer.alloc(4);header[0]=block.type|(index===blocks.length-1?128:0);header.writeUIntBE(block.bytes.length,1,3);return [header,block.bytes];});
-  await streamWithHeader(input,output,Buffer.concat([Buffer.from('fLaC'),...headers]),offset,signal);
+  await streamWithHeader(input,output,Buffer.concat([prefix,Buffer.from('fLaC'),...headers]),offset,signal);
 }
 /** Writes to a new temporary file and copies compressed audio bytes unchanged. */
 export async function embedTags(input:string,output:string,extension:string,track:Pick<OnlineTrack, "title" | "artist" | "album">,lyrics:string,cover:Cover|undefined,signal:AbortSignal){

@@ -112,7 +112,7 @@ async function saveTrack(track: Track, task: DownloadTask, directoryUri: string)
   const [result, lyrics, coverUrl] = await Promise.all([
     api(songUrl + "/resolve", { method: "POST", body: JSON.stringify({ quality: task.quality }) }),
     settings.embedMetadata || settings.saveLyrics
-      ? api(songUrl + "/lyrics").then(result => String(result.text || "")).catch(() => null)
+      ? api(songUrl + "/lyrics?download=1").then(result => String(result.text || "")).catch(() => null)
       : "",
     settings.embedMetadata ? downloadCoverUrl(track, songUrl) : "",
   ]);

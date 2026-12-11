@@ -4,6 +4,7 @@ import { Buffer } from 'buffer';
 const legacyCatalogHosts = new Set(["c.y.qq.com","kbangserver.kuwo.cn","nmobi.kuwo.cn","nplserver.kuwo.cn","qukudata.kuwo.cn","search.kuwo.cn","songsearch.kugou.com","wapi.kuwo.cn"]);
 
 const capacitorNetwork = registerPlugin<{
+  deleteTrack(options: { directoryUri: string; fileUri: string }): Promise<void>;
   connectionStatus(): Promise<{ connected: boolean; wifi?: boolean }>;
   addListener(event: "downloadProgress", listener: (progress: AndroidDownloadProgress) => void): Promise<PluginListenerHandle>;
   download(options: AndroidDownload): Promise<{ saved: boolean; warning?: string; embeddedLyrics?: boolean; embeddedCover?: boolean; savedCover?: boolean; savedLyrics?: boolean; filename?: string; format?: string }>;
@@ -75,3 +76,6 @@ export async function requireAndroidConnection(signal?: AbortSignal) {
   signal?.throwIfAborted();
   if (!status.connected) throw new Error('手机未连接网络，请检查 Wi-Fi 或移动数据后重试');
 }
+
+export const deleteAndroidTrackFile = (directoryUri: string, fileUri: string) =>
+  capacitorNetwork.deleteTrack({ directoryUri, fileUri });

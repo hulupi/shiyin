@@ -1,5 +1,5 @@
 html.android .playlist-search-form,
-html.android .refresh-button,
+html.android .refresh-button:not(.library-refresh-button),
 html.android .song-toolbar-search {
   display: none;
 }

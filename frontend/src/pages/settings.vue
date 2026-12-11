@@ -38,7 +38,7 @@ const sections = ([
   { id: "charts", label: "榜单设置" },
   { id: "logs", label: "日志" },
   { id: "about", label: "关于" },
-] as const).filter(section => isAndroidOnline ? section.id !== "about" && section.id !== "organizer" : section.id !== "cache");
+] as const).filter(section => isAndroidOnline ? section.id !== "about" : section.id !== "cache");
 const detail = ref<HTMLElement>();
 const navigation = ref<HTMLElement>();
 const indicatorCenter = ref<number>();
@@ -470,7 +470,11 @@ const musicDirectoryPlaceholder = windowsDesktop
             @submit.prevent="saveDownloadSetting('directory')"
           >
             <section class="settings-card">
-              <div v-if="!isAndroidOnline" class="setting-row download-directory-row">
+              <div v-if="!isAndroidOnline && musicSource === 'webdav'" class="setting-row">
+                <strong>下载保存目录</strong>
+                <span>当前 WebDAV 音乐存储目录</span>
+              </div>
+              <div v-else-if="!isAndroidOnline" class="setting-row download-directory-row">
                 <label for="download-directory">下载保存目录</label>
                 <div class="directory-controls">
                   <el-input
@@ -519,7 +523,7 @@ const musicDirectoryPlaceholder = windowsDesktop
               <div class="setting-row">
                 <div>
                   <strong>内嵌歌词和封面</strong>
-                  <p>将歌词和封面写入 MP3 或 FLAC 文件。</p>
+                  <p>将歌词和封面写入 MP3 或 FLAC 文件。封面内嵌失败时保存同名图片。</p>
                 </div>
                 <el-switch v-model="downloadSettings.embedMetadata" @change="saveDownloadSetting('embedMetadata')" aria-label="内嵌歌词和封面" />
               </div>
@@ -555,7 +559,7 @@ const musicDirectoryPlaceholder = windowsDesktop
             </section>
           </el-form>
         </section>
-        <section v-if="!isAndroidOnline && activeSection === 'organizer'" class="settings-panel">
+        <section v-if="activeSection === 'organizer'" class="settings-panel">
           <LibraryOrganizerSettings class="download-settings-form" />
         </section>
         <section v-show="activeSection === 'charts'" class="settings-panel">

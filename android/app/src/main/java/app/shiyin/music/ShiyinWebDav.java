@@ -258,6 +258,28 @@ public class ShiyinWebDav extends Plugin {
         return HTTP.newCall(request.build()).execute();
     }
 
+    static void deleteTrack(Uri directory, Uri uri) throws IOException {
+        Connection connection = active;
+        if (connection == null || !SCHEME.equals(directory.getScheme()) ||
+                !connection.id.equals(directory.getAuthority()) || !"/".equals(directory.getEncodedPath())) {
+            throw new IOException("WebDAV 音乐目录已变更，请重新扫描后重试");
+        }
+        HttpUrl file = fileUrl(connection, uri);
+        if (file.encodedPath().endsWith("/")) throw new IOException("只能删除歌曲文件");
+        String etag;
+        try (okhttp3.Response response = HTTP.newCall(request(connection, file).head().build()).execute()) {
+            if (!response.isSuccessful()) throw new IOException("无法读取 WebDAV 歌曲（HTTP " + response.code() + "）");
+            etag = response.header("ETag");
+        }
+        if (etag == null || etag.length() < 2 || etag.charAt(0) != '"' || etag.charAt(etag.length() - 1) != '"') {
+            throw new IOException("WebDAV 服务器未提供可安全删除的文件版本");
+        }
+        try (okhttp3.Response response = HTTP.newCall(request(connection, file)
+                .header("If-Match", etag).delete().build()).execute()) {
+            if (!response.isSuccessful()) throw new IOException("WebDAV 删除失败（HTTP " + response.code() + "）");
+        }
+    }
+
     static String publishDownload(Context context, Uri directory, String filename, String mime, boolean allowRename,
                                   ShiyinNetwork.DownloadWriter writer) throws IOException {
         Connection connection = active;

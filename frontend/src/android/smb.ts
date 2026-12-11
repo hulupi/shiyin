@@ -2,6 +2,9 @@ import { registerPlugin } from "@capacitor/core";
 import { computed, ref, shallowReactive } from "vue";
 import type { Track } from "../../../backend/src/contracts";
 import { read, write } from "./storage";
+import { deleteAndroidTrackFile } from "./network";
+import { sameCatalogSong } from "../../../backend/src/modules/catalog/match";
+import { androidArtworkUrl, loadKuwoArtwork } from "./artwork";
 
 export interface MusicDirectory {
   uri: string;
@@ -43,6 +46,8 @@ export const androidSmb = registerPlugin<{
   openShare(options: { host: string; user: string; password: string; directory?: string }): Promise<Listing>;
   browse(options: { uri: string }): Promise<Listing>;
   scan(options: { uri: string }): Promise<Listing>;
+  organizeLocal(options: { uri: string; naming: AndroidOrganizerNaming; sidecars: boolean; embed: boolean; tracks: string[];
+    assets: Record<string, { lyrics: string; coverUrl: string }> }): Promise<{ changes: string[]; warnings: string[] }>;
   readSmbMetadata(options: { uri: string; files: { uri: string; size: number }[] }): Promise<{ entries: Pick<MusicEntry, "uri" | "title" | "artist" | "album" | "duration">[] }>;
   mediaInfo(options: { uri: string; cover: boolean; lyrics: boolean }): Promise<{ artwork?: string; text?: string }>;
   chooseLocal(): Promise<{ uri?: string }>;
@@ -135,6 +140,155 @@ async function saveScan(type: DirectoryType, record: ScanRecord) {
     transaction.onabort = () => reject(transaction.error ?? new Error("无法保存扫描记录"));
     transaction.objectStore("scans").put(record, type);
   });
+}
+
+let deletingTrack = false;
+export const androidMusicOrganizing = ref(false);
+export type AndroidOrganizerNaming = "keep" | "title" | "artist";
+export interface AndroidOrganizerSettings {
+  naming: AndroidOrganizerNaming;
+  online: boolean;
+  sidecars: boolean;
+  embed: boolean;
+  automatic: boolean;
+  interval: number;
+}
+const organizerDefaults: AndroidOrganizerSettings = {
+  naming: read("organizer-naming", "keep"), online: true, sidecars: true, embed: false, automatic: false, interval: 30,
+};
+export const androidOrganizerSettings = ref({ ...organizerDefaults, ...read("organizer-settings", organizerDefaults) });
+
+export function saveAndroidOrganizerSettings(settings: AndroidOrganizerSettings) {
+  const updated = { ...settings, interval: Math.max(5, Math.min(86400, Math.round(settings.interval || 30))) };
+  write("organizer-settings", updated);
+  androidOrganizerSettings.value = updated;
+  return updated;
+}
+
+export async function organizeAndroidLocalMusic(tracks?: Track[]) {
+  const directory = androidMusicDirectory.value;
+  if (!directory || directory.type !== "local") throw new Error("请先选择手机本地音乐目录");
+  if (androidMusicScanning.value || deletingTrack || androidMusicOrganizing.value) {
+    throw new Error("请等待当前音乐目录操作完成");
+  }
+  if (!tracks) {
+    await scanAndroidMusic(directory);
+    tracks = scans.local?.uri === directory.uri ? scans.local.tracks : [];
+  }
+  if (androidMusicDirectory.value?.uri !== directory.uri) throw new Error("音乐目录已切换");
+  const settings = { ...androidOrganizerSettings.value };
+  const warnings: string[] = [];
+  const assets: Record<string, { lyrics: string; coverUrl: string }> = {};
+  androidMusicOrganizing.value = true;
+  try {
+    if (settings.online && (settings.sidecars || settings.embed)) {
+      const { requestApi } = await import("../services/api");
+      for (const track of tracks) {
+        if (!track.fileLocation || (track.hasLyrics && track.hasCover) || !track.artist || track.artist === "未知歌手") continue;
+        try {
+          const existing = await readAndroidMediaInfo(track.fileLocation, !track.hasCover, !track.hasLyrics).catch(() => null);
+          const hasLyrics = track.hasLyrics || Boolean(existing?.text);
+          const hasCover = track.hasCover || Boolean(existing?.artwork);
+          if (hasLyrics && hasCover) continue;
+          const query = encodeURIComponent(track.title + " " + track.artist);
+          const result = await requestApi("/catalog/search?q=" + query + "&pageSize=30") as { tracks: Track[] };
+          const match = result.tracks.find(item => item.online && sameCatalogSong(item, track) &&
+            (!(item.duration > 0 && track.duration > 0) || Math.abs(item.duration - track.duration) <= 5));
+          if (!match) { warnings.push(track.title + "：未找到匹配的音源"); continue; }
+          const endpoint = "/online/" + encodeURIComponent(match.id);
+          const [lyric, details] = await Promise.all([
+            hasLyrics ? null : requestApi(endpoint + "/lyrics?download=1").catch(() => null),
+            hasCover || match.image ? null : requestApi(endpoint + "/details").catch(() => null),
+          ]);
+          const lyrics = String(lyric?.text || "");
+          const coverUrl = hasCover ? "" : androidArtworkUrl(match.image || details?.image || "") ||
+            await loadKuwoArtwork(match.id).catch(() => "");
+          if (lyrics || coverUrl) assets[track.fileLocation] = { lyrics, coverUrl };
+          if ((!hasLyrics && !lyrics) || (!hasCover && !coverUrl)) warnings.push(track.title + "：部分歌词或封面未找到");
+        } catch (error) {
+          warnings.push(track.title + "：在线匹配失败：" + (error as Error).message);
+        }
+      }
+    }
+    if (androidMusicDirectory.value?.uri !== directory.uri) throw new Error("音乐目录已切换");
+    const result = await androidSmb.organizeLocal({ uri: directory.uri, naming: settings.naming,
+      sidecars: settings.sidecars, embed: settings.embed, assets,
+      tracks: tracks.flatMap(track => track.fileLocation ? [track.fileLocation] : []) });
+    return { changes: result.changes, warnings: [...warnings, ...result.warnings] };
+  } finally {
+    androidMusicOrganizing.value = false;
+    if (androidMusicDirectory.value?.uri === directory.uri) await scanAndroidMusic(directory);
+  }
+}
+
+export function startAndroidAutomaticOrganizer() {
+  let elapsed = 0;
+  let polling = false;
+  const timer = window.setInterval(async () => {
+    const settings = androidOrganizerSettings.value;
+    const directory = androidMusicDirectory.value;
+    if (!settings.automatic || document.hidden || directory?.type !== "local") { elapsed = 0; return; }
+    if (polling || androidMusicScanning.value || androidMusicOrganizing.value || deletingTrack) return;
+    if (++elapsed < settings.interval) return;
+    elapsed = 0;
+    polling = true;
+    try {
+      const previous = new Map(currentScan.value?.tracks.map(track => [track.id, track]));
+      if (!await scanAndroidMusic(directory) || !androidOrganizerSettings.value.automatic) return;
+      if (androidMusicDirectory.value?.uri !== directory.uri) return;
+      const changed = (currentScan.value?.tracks ?? []).filter(track => {
+        const old = previous.get(track.id);
+        return !old || old.modified !== track.modified || old.size !== track.size;
+      });
+      if (changed.length) await organizeAndroidLocalMusic(changed);
+    } catch (error) {
+      console.warn("Android automatic music organization failed", error);
+    } finally {
+      polling = false;
+    }
+  }, 1000);
+  return () => window.clearInterval(timer);
+}
+
+export function canDeleteAndroidTrack(track: Track) {
+  return Boolean(track.fileLocation && currentScan.value?.tracks.some(item => item.id === track.id));
+}
+
+export async function deleteAndroidMusicTrack(track: Track): Promise<{ warnings?: string[] }> {
+  const directory = androidMusicDirectory.value;
+  if (!directory || !track.fileLocation || !canDeleteAndroidTrack(track)) {
+    throw new Error("歌曲不在当前音乐目录，请重新扫描后重试");
+  }
+  if (deletingTrack || androidMusicScanning.value || androidMusicOrganizing.value) throw new Error("请等待当前音乐目录操作完成");
+  deletingTrack = true;
+  try {
+    await deleteAndroidTrackFile(directory.uri, track.fileLocation);
+    const record = scans[directory.type];
+    if (record?.uri !== directory.uri) return {};
+    if (directory.type === "smb") {
+      metadataGeneration++;
+      androidSmbTagProgress.value = undefined;
+    }
+    if (directory.type === "webdav") {
+      webDavMetadataGeneration++;
+      androidWebDavTagProgress.value = undefined;
+    }
+    const webDavFiles = record.webDavFiles && { ...record.webDavFiles };
+    if (webDavFiles) delete webDavFiles[track.fileLocation];
+    const updated = {
+      ...record, webDavFiles, tracks: record.tracks.filter(item => item.id !== track.id),
+      tagged: record.tagged?.filter(id => id !== track.id),
+    };
+    scans[directory.type] = updated;
+    try {
+      await saveScan(directory.type, updated);
+      return {};
+    } catch {
+      return { warnings: ["扫描缓存未能保存，请重新扫描音乐目录"] };
+    }
+  } finally {
+    deletingTrack = false;
+  }
 }
 
 export function androidFileUrl(path?: string) {
@@ -268,7 +422,7 @@ async function fillWebDavMetadata(record: ScanRecord, generation: number) {
 }
 
 export async function scanAndroidWebDav(settings?: AndroidWebDavSettings) {
-  if (androidMusicScanning.value) return false;
+  if (androidMusicScanning.value || deletingTrack || androidMusicOrganizing.value) return false;
   const generation = ++webDavMetadataGeneration;
   androidWebDavTagProgress.value = undefined;
   androidMusicScanning.value = true;
@@ -310,7 +464,7 @@ export async function scanAndroidWebDav(settings?: AndroidWebDavSettings) {
 }
 
 export async function scanAndroidMusic(directory = androidMusicDirectory.value) {
-  if (!directory || androidMusicScanning.value) return false;
+  if (!directory || androidMusicScanning.value || deletingTrack || androidMusicOrganizing.value) return false;
   if (directory.type === "webdav") return scanAndroidWebDav();
   const generation = directory.type === "smb" ? ++metadataGeneration : metadataGeneration;
   if (directory.type === "smb") androidSmbTagProgress.value = undefined;

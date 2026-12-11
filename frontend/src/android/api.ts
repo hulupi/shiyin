@@ -4,6 +4,7 @@ import { chartTracks, listCharts } from '../../../backend/src/modules/catalog/ch
 import { collectDiscoverTracks, discoverFilters, discoverPlaylists, discoverTracks, mobileKugouPlaylists, searchPlaylists } from '../../../backend/src/modules/catalog/discover';
 import { albumPlatforms, albumTracks, searchAlbums, validAlbumId } from '../../../backend/src/modules/catalog/albums';
 import { enrichOnlineTrack, findOnlineTrack, getOnlineTrack, onlineTracks, publicOnlineTrack, saveOnlineTrack, searchCatalog } from '../../../backend/src/modules/catalog/service';
+import { getDownloadLyrics } from '../../../backend/src/modules/lyrics/download';
 import { getOnlineLyrics } from '../../../backend/src/modules/lyrics/online';
 import { SourceScheduler } from '../../../backend/src/modules/sources/scheduler';
 import { prepareAudio, requireAndroidConnection } from './network';
@@ -304,7 +305,10 @@ export async function requestAndroidApi(path: string, init: RequestInit) {
         logPlaybackOutcome(body.activityId, 'failed');
         return {};
       }
-      if (action === 'lyrics') return { text: await getOnlineLyrics(getOnlineTrack(id), signal) };
+      if (action === 'lyrics') {
+        const track = getOnlineTrack(id);
+        return { text: await (query.get('download') === '1' ? getDownloadLyrics(track, signal) : getOnlineLyrics(track, signal)) };
+      }
       if (action === 'details') return publicOnlineTrack(await enrichOnlineTrack(getOnlineTrack(id), signal));
       break;
     case 'favorites': {

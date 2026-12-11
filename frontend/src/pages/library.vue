@@ -3,11 +3,13 @@ import { computed, ref } from "vue";
 import type { Track } from "../../../backend/src/contracts";
 import PageLayout from "../components/PageLayout.vue";
 import LibraryOrganizer from "../components/LibraryOrganizer.vue";
+import LibraryOrganizerSettings from "../components/LibraryOrganizerSettings.vue";
 import CollectionView from "../components/CollectionView.vue";
 import { library, scanLibrary } from "../stores/library";
 import { isAndroidOnline } from "../services/platform";
 import { androidMusicDirectory, androidMusicScanned, androidMusicScanning, androidMusicTracks, scanAndroidMusic } from "../android/smb";
 import { navigate } from "../services/router";
+import { androidMusicOrganizing, organizeAndroidLocalMusic } from "../android/smb";
 defineProps<{ currentId?: string; playing: boolean; favoriteIds: string[] }>();
 const emit = defineEmits<{
   play: [track: Track, list: Track[]];
@@ -17,11 +19,22 @@ const emit = defineEmits<{
   navigate: [page: string];
 }>();
 const organizerOpen = ref(false);
+const androidResult = ref<{ changes: string[]; warnings: string[] }>();
+const organizerError = ref("");
+async function organizeAndroid() {
+  androidResult.value = undefined;
+  organizerError.value = "";
+  try { androidResult.value = await organizeAndroidLocalMusic(); }
+  catch (error) { organizerError.value = error instanceof Error ? error.message : "整理失败"; }
+}
 const query = ref("");
 const sort = ref<"default" | "added-desc" | "added-asc" | "modified-desc">("added-desc");
 const collection = computed(() => isAndroidOnline ? androidMusicTracks.value : library.value.tracks);
 async function scan() {
-  if (!isAndroidOnline) return scanLibrary();
+  if (!isAndroidOnline) {
+    if (library.value.musicDirectoryConfigured === false) return navigate("设置");
+    return scanLibrary();
+  }
   if (!androidMusicDirectory.value) return navigate("设置");
   try { await scanAndroidMusic(); }
   catch (reason) { emit("notify", reason instanceof Error ? reason.message : "无法扫描音乐目录"); }
@@ -54,6 +67,23 @@ const tracks = computed(() => {
     local
   >
     <LibraryOrganizer v-if="!isAndroidOnline" v-model="organizerOpen" />
+    <el-dialog v-else v-model="organizerOpen" title="本地音乐整理" width="min(440px, 94vw)">
+      <LibraryOrganizerSettings />
+      <p v-if="organizerError" role="alert">{{ organizerError }}</p>
+      <template v-if="androidResult">
+        <p>已更新 {{ androidResult.changes.length }} 项，{{ androidResult.warnings.length }} 条提示</p>
+        <ul v-if="androidResult.changes.length">
+          <li v-for="(change, index) in androidResult.changes" :key="index">{{ change }}</li>
+        </ul>
+        <ul v-if="androidResult.warnings.length">
+          <li v-for="(warning, index) in androidResult.warnings" :key="index">{{ warning }}</li>
+        </ul>
+      </template>
+      <template #footer>
+        <el-button type="primary" :loading="androidMusicOrganizing || androidMusicScanning"
+          @click="organizeAndroid">开始整理</el-button>
+      </template>
+    </el-dialog>
     <CollectionView
       plain-empty
       v-model:query="query"
@@ -73,7 +103,8 @@ const tracks = computed(() => {
       @scan="scan"
     >
       <template #sort>
-        <el-button v-if="!isAndroidOnline" @click="organizerOpen = true">整理</el-button>
+        <el-button v-if="!isAndroidOnline || !androidMusicDirectory || androidMusicDirectory.type === 'local'"
+          @click="organizerOpen = true">整理</el-button>
         <el-select v-model="sort" aria-label="本地音乐排序" class="library-sort">
           <el-option label="默认顺序" value="default" />
           <el-option label="添加时间 · 最新优先" value="added-desc" />

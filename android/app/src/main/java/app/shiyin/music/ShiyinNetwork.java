@@ -206,6 +206,42 @@ public final class ShiyinNetwork extends Plugin {
     }
 
     @PluginMethod
+    public void deleteTrack(PluginCall call) {
+        Uri directory = Uri.parse(call.getString("directoryUri", ""));
+        Uri file = Uri.parse(call.getString("fileUri", ""));
+        IO.execute(() -> {
+            try {
+                if (ShiyinSmb.SCHEME.equals(directory.getScheme())) {
+                    ShiyinSmb.deleteTrack(directory, file);
+                } else if (ShiyinWebDav.SCHEME.equals(directory.getScheme())) {
+                    ShiyinWebDav.deleteTrack(directory, file);
+                } else {
+                    var resolver = getContext().getContentResolver();
+                    if (!"content".equals(directory.getScheme()) || !"content".equals(file.getScheme()) ||
+                            !java.util.Objects.equals(directory.getAuthority(), file.getAuthority()) ||
+                            !DocumentsContract.isTreeUri(directory) || !DocumentsContract.isTreeUri(file) ||
+                            !DocumentsContract.isDocumentUri(getContext(), file) ||
+                            !DocumentsContract.getTreeDocumentId(directory).equals(DocumentsContract.getTreeDocumentId(file)) ||
+                            DocumentsContract.getTreeDocumentId(directory).equals(DocumentsContract.getDocumentId(file))) {
+                        throw new IOException("歌曲不在当前手机音乐目录");
+                    }
+                    try (var cursor = resolver.query(file, new String[] { DocumentsContract.Document.COLUMN_MIME_TYPE },
+                            null, null, null)) {
+                        if (cursor == null || !cursor.moveToFirst() ||
+                                DocumentsContract.Document.MIME_TYPE_DIR.equals(cursor.getString(0))) {
+                            throw new IOException("歌曲文件不存在");
+                        }
+                    }
+                    if (!DocumentsContract.deleteDocument(resolver, file)) throw new IOException("手机存储未能删除歌曲文件");
+                }
+                call.resolve();
+            } catch (IOException | RuntimeException error) {
+                call.reject(error.getMessage() == null ? "删除失败，请检查目录权限" : error.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
     public void download(PluginCall call) {
         String filename = call.getString("filename", "music.mp3");
         Uri directory = Uri.parse(call.getString("directoryUri", ""));
@@ -280,16 +316,23 @@ public final class ShiyinNetwork extends Plugin {
                     ShiyinDownloadTags.AudioFormat detected;
                     try { detected = ShiyinDownloadTags.audioFormat(input); }
                     catch (IOException ignored) { detected = null; }
-                    format = detected == null ? (requestedFlac ? "flac" : "mp3") : detected.extension();
+                    if (detected == null) {
+                        call.reject("无法识别音源返回的音频格式，下载文件未保存");
+                        return;
+                    }
+                    format = detected.extension();
+                    if (requestedFlac && !format.equals("flac")) {
+                        warning = appendWarning(warning, "音源返回 " + format.toUpperCase(java.util.Locale.ROOT) + "，已按实际格式保存");
+                    }
                     String outputFilename = filename.substring(0, filename.lastIndexOf('.') + 1) + format;
-                    String mime = detected == null ? (requestedFlac ? "audio/flac" : "audio/mpeg") : detected.mime();
+                    String mime = detected.mime();
                     ShiyinDownloadTags.Header header = new ShiyinDownloadTags.Header(new byte[0], 0, false);
                     if (embed || (saveLyrics && !lyrics.isEmpty())) {
                         String title = call.getString("title", "");
                         String artist = call.getString("artist", "");
                         String album = call.getString("album", "");
                         try {
-                            if (detected == null || !(format.equals("flac") || format.equals("mp3"))) {
+                            if (!(format.equals("flac") || format.equals("mp3"))) {
                                 if (embed) warning = appendWarning(warning, "当前音频格式不支持写入标签，已保留原音频");
                             } else {
                                 input.seek(format.equals("flac") ? detected.offset() : 0);
@@ -325,6 +368,7 @@ public final class ShiyinNetwork extends Plugin {
                         publishDownload(directory, sidecar, "application/octet-stream", false,
                             output -> output.write(lrc));
                         savedLyrics = true;
+                        if (embed) warning = appendWarning(warning, "歌词未内嵌，已保存同名 LRC");
                     } catch (IOException | RuntimeException error) {
                         warning = appendWarning(warning, "同名 LRC 保存失败");
                     }
@@ -344,6 +388,7 @@ public final class ShiyinNetwork extends Plugin {
                         try {
                             publishDownload(directory, sidecar, cover.mime, false, output -> output.write(artwork));
                             savedCover = true;
+                            warning = appendWarning(warning, "封面未内嵌，已保存同名图片");
                         } catch (IOException | RuntimeException error) {
                             warning = appendWarning(warning, "同名封面保存失败");
                         }
@@ -394,7 +439,7 @@ public final class ShiyinNetwork extends Plugin {
         return received;
     }
 
-    private static ShiyinDownloadTags.Cover downloadCover(String url) throws IOException {
+    static ShiyinDownloadTags.Cover downloadCover(String url) throws IOException {
         Request request = new Request.Builder().url(publicUrl(url, false))
             .header("User-Agent", "Mozilla/5.0").build();
         try (Response response = HTTPS.newCall(request).execute()) {
@@ -412,7 +457,7 @@ public final class ShiyinNetwork extends Plugin {
         }
     }
 
-    private static ShiyinDownloadTags.Cover embeddedCover(File audio) {
+    static ShiyinDownloadTags.Cover embeddedCover(File audio) {
         var media = new android.media.MediaMetadataRetriever();
         try {
             media.setDataSource(audio.getAbsolutePath());

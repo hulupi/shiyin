@@ -1216,7 +1216,7 @@ function clock(seconds: number) {
   min-height: 0;
 }
 .song-table .track-info .local-track-metadata {
-  display: none;
+  display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -1233,12 +1233,12 @@ function clock(seconds: number) {
 }
 @container (max-width: 540px) {
   .song-table .track-info .local-track-metadata {
-    display: flex;
+    display: none;
   }
 }
 @media (max-width: 700px) {
   .song-table .track-info .local-track-metadata {
-    display: flex;
+    display: none;
   }
 }
 @media (max-width: 700px) {

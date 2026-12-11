@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { requestApi } from "../services/api";
+import { appUrl } from "../services/urls";
 import { library, refreshLibrary } from "../stores/library";
 
 interface DuplicateTrack {
@@ -15,8 +16,14 @@ interface DuplicateTrack {
   size: number;
   path: string;
 }
+interface DurationProbe {
+  id: string;
+  modified: number;
+  size: number;
+}
 interface Overview {
   total: number;
+  durationProbes?: DurationProbe[];
   missingCover: number;
   missingLyrics: number;
   unreadableTags: { id: string; title: string; path: string; hasCoverSidecar: boolean; hasLyricSidecar: boolean }[];
@@ -37,6 +44,8 @@ const overview = ref<Overview>();
 const status = ref<OrganizerStatus>();
 const loading = ref(false);
 const starting = ref(false);
+const probing = ref<{ done: number; total: number }>();
+let probeController: AbortController | undefined;
 const deleting = ref("");
 const error = ref("");
 const busy = computed(() => starting.value || !!status.value?.running || library.value.scan.running);
@@ -74,17 +83,82 @@ watch(open, async (visible) => {
 
 onUnmounted(() => {
   disposed = true;
+  probeController?.abort();
   clearTimeout(timer);
 });
 
+function probeDuration(id: string, signal: AbortSignal) {
+  return new Promise<number | undefined>((resolve) => {
+    if (signal.aborted) return resolve(undefined);
+    const audio = document.createElement("audio");
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
+    function finish(value?: number) {
+      deadline.removeEventListener("abort", cancel);
+      audio.onloadedmetadata = null;
+      audio.ondurationchange = null;
+      audio.onerror = null;
+      audio.removeAttribute("src");
+      audio.load();
+      resolve(value);
+    }
+    function read() {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) finish(audio.duration);
+    }
+    function cancel() { finish(); }
+    deadline.addEventListener("abort", cancel, { once: true });
+    audio.preload = "metadata";
+    audio.onloadedmetadata = read;
+    audio.ondurationchange = read;
+    audio.onerror = cancel;
+    audio.src = appUrl("/api/tracks/" + encodeURIComponent(id) + "/audio");
+  });
+}
+
+async function probeUnknownDurations(tracks: DurationProbe[], signal: AbortSignal) {
+  if (!tracks.length) return;
+  const progress = { done: 0, total: tracks.length };
+  probing.value = progress;
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+  const remaining = tracks.values();
+  try {
+    await Promise.all(Array.from({ length: Math.min(3, tracks.length) }, async () => {
+      while (!deadline.aborted) {
+        const next = remaining.next();
+        if (next.done) return;
+        const { id, modified, size } = next.value;
+        try {
+          const duration = await probeDuration(id, deadline);
+          if (duration && !deadline.aborted) {
+            await requestApi("/tracks/" + encodeURIComponent(id) + "/playback-duration", {
+              method: "POST", body: JSON.stringify({ duration, modified, size }), signal: deadline,
+            });
+          }
+        } catch {
+          // The organizer can still try matching without a duration.
+        } finally {
+          if (probing.value) probing.value.done++;
+        }
+      }
+    }));
+  } finally {
+    probing.value = undefined;
+  }
+}
+
 async function organize() {
   starting.value = true;
+  const controller = new AbortController();
+  probeController = controller;
   try {
+    const latest: Overview = await requestApi("/library/organizer/overview", { signal: controller.signal });
+    await probeUnknownDurations(latest.durationProbes ?? [], controller.signal);
+    if (controller.signal.aborted) return;
     status.value = await requestApi("/library/organizer", { method: "POST" });
     schedulePoll();
   } catch (reason) {
-    ElMessage.error((reason as Error).message);
+    if (!controller.signal.aborted) ElMessage.error((reason as Error).message);
   } finally {
+    probeController = undefined;
     starting.value = false;
   }
 }
@@ -148,7 +222,8 @@ function duration(seconds: number) {
       <section class="task">
         <div>
           <h3>整理任务</h3>
-          <p v-if="status?.running">正在整理 · 已处理 {{ status.checked }} 首</p>
+          <p v-if="probing">正在读取音频时长 · {{ probing.done }} / {{ probing.total }} 首</p>
+          <p v-else-if="status?.running">正在整理 · 已处理 {{ status.checked }} 首</p>
           <p v-else-if="status?.completed">已处理 {{ status.checked }} 首 · 更新 {{ status.updated }} 首 · 未完成 {{ status.incomplete }} 首</p>
         </div>
         <el-button type="primary" :loading="starting || !!status?.running"

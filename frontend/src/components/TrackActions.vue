@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import "../styles/mobile-bottom-sheet.scss";
 import { downloadAndroidTrack } from "../android/download";
+import { canDeleteAndroidTrack, deleteAndroidMusicTrack } from "../android/smb";
 import { isAndroidOnline } from "../services/platform";
 import { appUrl } from "../services/urls";
 import { computed, ref } from "vue";
@@ -94,7 +95,7 @@ const entries = computed(() => [
         : "下载文件",
     icon: "下载管理",
   }] : []),
-  ...(!props.track.online && !isAndroidOnline && props.track.directoryId !== "desktop-webdav"
+  ...(!props.track.online && (!isAndroidOnline || canDeleteAndroidTrack(props.track))
     ? [{ id: "deleteFile", name: "删除文件", icon: "trash" }]
     : []),
   ...(props.removable
@@ -146,9 +147,12 @@ function closePanel() {
 async function choose(action: string) {
   if (action === "deleteFile") {
     if (busy.value) return;
+    const preserveSidecars = isAndroidOnline || props.track.directoryId === "desktop-webdav";
     if (
       !(await confirmAction(
-        `永久删除「${props.track.title}」的原始歌曲文件及同名封面、歌词？此操作无法撤销，共用的封面和歌词会保留。`,
+        preserveSidecars
+          ? `永久删除歌曲文件「${props.track.title}」？同名歌词和封面会保留。`
+          : `永久删除「${props.track.title}」的原始歌曲文件及同名封面、歌词？共用的封面和歌词会保留。`,
         "删除文件",
       ))
     )
@@ -158,7 +162,7 @@ async function choose(action: string) {
       new CustomEvent("track-file-deleting", { detail: props.track.id }),
     );
     try {
-      const result = await api(
+      const result = isAndroidOnline ? await deleteAndroidMusicTrack(props.track) : await api(
         "/tracks/" + encodeURIComponent(props.track.id) + "/file",
         { method: "DELETE" },
       );
@@ -168,7 +172,7 @@ async function choose(action: string) {
       closePanel();
       if (result.warnings?.length)
         ElMessage.warning("歌曲已删除；" + result.warnings.join("；"));
-      else emit("notify", "歌曲文件及专属封面、歌词已删除");
+      else emit("notify", "歌曲文件已删除");
     } catch (e) {
       ElMessage.error(e instanceof Error ? e.message : "删除失败");
     } finally {

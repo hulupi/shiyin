@@ -1,19 +1,23 @@
 import { Router } from 'express';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream, constants } from 'node:fs';
 import { realpath, access, statfs, copyFile, link, open, unlink, stat } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import { parseFile } from 'music-metadata';
-import { state, publicTrack, downloadDirectories, findStorageDirectory } from '../../db/store.js';
+import { state, publicTrack, downloadDirectories, findStorageDirectory, save as saveLibrary, type StoredTrack } from '../../db/store.js';
 import { indexDownloadedFile, within } from '../library/service.js';
 import { loadRecords, replaceRecords, loadSetting, saveSetting, transaction } from '../../db/database.js';
 import { getOnlineTrack, saveOnlineTrack, publicOnlineTrack, type OnlineTrack } from '../catalog/service.js';
 import { resolveOnlineAudio, bindOnlineLocal, hasLocalCopy, matchesLocalTrack } from '../playback/online.js';
 import { openPublicUrl } from '../sources/network.js';
-import { enrichAudio, saveSidecars } from './enrich.js';
+import { enrichAudio, saveSidecars, type DownloadAssets } from './enrich.js';
 import { validateDownload } from './validate.js';
 import { recordActivityException, sourceActivity } from '../sources/activity.js';
+
+import { activeMusicDirectory, musicSource } from '../library/source.js';
+import { getWebDav, serveWebDav, uploadWebDavAudio, webDavDirectoryId, webDavOrganizerFiles, webDavRoot } from '../library/webdav.js';
 
 const filenameFormats = ['artist-title', 'title-artist'] as const;
 type FilenameFormat = typeof filenameFormats[number];
@@ -26,7 +30,7 @@ export function isPlaybackDownloadPercent(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 100;
 }
 
-interface DownloadTask { id:string;trackId:string;title:string;artist:string;directoryId:string;quality:string;filenameFormat?:FilenameFormat;saveLyrics?:boolean;embedMetadata?:boolean;actualQuality?:string;format?:string;status:'queued'|'resolving'|'downloading'|'tagging'|'completed'|'failed'|'cancelled';bytes:number;total:number;createdAt:string;path?:string;error?:string;sourceName?:string;lyricPath?:string;coverPath?:string;embeddedLyrics?:boolean;embeddedCover?:boolean;warnings?:string[] }
+interface DownloadTask { id:string;trackId:string;title:string;artist:string;directoryId:string;webDavTarget?:string;quality:string;filenameFormat?:FilenameFormat;saveLyrics?:boolean;embedMetadata?:boolean;actualQuality?:string;format?:string;status:'queued'|'resolving'|'downloading'|'tagging'|'completed'|'failed'|'cancelled';bytes:number;total:number;createdAt:string;path?:string;error?:string;sourceName?:string;lyricPath?:string;coverPath?:string;embeddedLyrics?:boolean;embeddedCover?:boolean;warnings?:string[] }
 const tasks:DownloadTask[]=loadRecords<DownloadTask>('downloads');
 for(const task of tasks)if(['resolving','downloading','tagging'].includes(task.status)){task.status=task.path?'completed':'failed';task.error=task.path?undefined:'服务已重启，请重试下载';}
 replaceRecords('downloads',tasks);
@@ -104,11 +108,76 @@ async function directoryPath(id: string) {
     throw new Error('下载保存目录已改变，请重新保存下载设置');
   return root;
 }
+function webDavTarget(connection: NonNullable<ReturnType<typeof getWebDav>>) {
+  return createHash('sha256').update(JSON.stringify([webDavRoot(connection), connection.username])).digest('hex');
+}
+
+function downloadConnection(task: DownloadTask) {
+  const connection = getWebDav();
+  if (!connection || webDavTarget(connection) !== task.webDavTarget) {
+    throw new Error('WebDAV 下载目录已变更，请检查设置后重新添加任务');
+  }
+  return connection;
+}
+
+async function publishRemote(task: DownloadTask, temporary: string, base: string, extension: string,
+  track: OnlineTrack, assets: DownloadAssets, signal: AbortSignal) {
+  const connection = downloadConnection(task);
+  const info = await stat(temporary);
+  let destination = '';
+  for (let number = 0; number < 100; number++) {
+    const candidate = '/' + base + (number ? ` (${number + 1})` : '') + '.' + extension;
+    if (await uploadWebDavAudio(connection, candidate, temporary, signal)) {
+      destination = candidate;
+      break;
+    }
+  }
+  if (!destination) throw new Error('同名文件过多，请整理 WebDAV 下载目录');
+  Object.assign(task, { path: destination, format: extension.toUpperCase(), bytes: info.size, total: info.size });
+  const remote = webDavOrganizerFiles(connection);
+  const stem = destination.slice(0, -extension.length - 1);
+  const preferEmbedded = task.embedMetadata !== false;
+  const saveAsset = async (file: string, bytes: Buffer, type: string, label: string) => {
+    try {
+      await remote.save(file, bytes, type);
+      return file;
+    } catch {
+      assets.warnings.push(`WebDAV ${label}保存失败，请检查权限或同名文件`);
+    }
+  };
+  if (task.saveLyrics !== false && assets.lyrics && !(preferEmbedded && assets.embeddedLyrics)) {
+    task.lyricPath = await saveAsset(stem + '.lrc', Buffer.from(assets.lyrics + '\n'), 'text/plain', '歌词');
+  }
+  const coverExtension = assets.cover && ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',
+    'image/gif': 'gif', 'image/avif': 'avif' } as Record<string, string>)[assets.cover.type];
+  if (assets.cover && coverExtension && !(preferEmbedded && assets.embeddedCover)) {
+    task.coverPath = await saveAsset(stem + '.' + coverExtension, assets.cover.bytes, assets.cover.type, '封面');
+  }
+  const current = getWebDav();
+  if (!current || webDavTarget(current) !== task.webDavTarget) return;
+  const id = createHash('sha256').update(webDavRoot(connection) + '\0' + destination).digest('hex').slice(0, 24);
+  const indexed: StoredTrack = {
+    id, directoryId: webDavDirectoryId, path: destination, title: track.title, artist: track.artist,
+    album: track.album, duration: track.duration, format: task.format!, size: info.size, modified: Date.now(),
+    addedAt: Date.now(), available: true, identityIndexed: true,
+    lyricPath: task.lyricPath, coverPath: task.coverPath,
+    hasLyrics: Boolean(task.lyricPath || assets.embeddedLyrics), hasCover: Boolean(task.coverPath || assets.embeddedCover),
+    hasEmbeddedLyrics: assets.embeddedLyrics, hasEmbeddedCover: assets.embeddedCover,
+  };
+  state.tracks = state.tracks.filter(item => item.id !== id);
+  state.tracks.push(indexed);
+  await saveLibrary();
+  await bindOnlineLocal(track, id);
+}
+
 async function run(task:DownloadTask,signal:AbortSignal) {
   const activity = sourceActivity('download', { ...task, id: task.trackId }, task.quality);
   let temporary='';
   try {
-    const root = await directoryPath(task.directoryId), track = getOnlineTrack(task.trackId);
+    const remote = task.directoryId === webDavDirectoryId;
+    if (remote) downloadConnection(task);
+    const root = remote ? tmpdir() : await directoryPath(task.directoryId);
+    const track = getOnlineTrack(task.trackId);
     const availableSpace = await availableDownloadSpace(root);
     if (availableSpace !== undefined && availableSpace < 8 * 1024 * 1024) throw new Error('磁盘剩余空间不足');
     temporary=path.join(root,`.shiyin-${task.id}.part`);await unlink(temporary).catch(error=>{if(error.code!=='ENOENT')throw error;});temporary='';
@@ -184,27 +253,32 @@ async function run(task:DownloadTask,signal:AbortSignal) {
         await save();
         const assets=await enrichAudio(temporary,extension,track,signal,task);task.warnings=assets.warnings;task.embeddedLyrics=assets.embeddedLyrics;task.embeddedCover=assets.embeddedCover;
         signal.throwIfAborted();
-        const authorizedRoot=await directoryPath(task.directoryId);if(authorizedRoot!==root)throw new Error('保存目录授权已改变');
         const format = task.filenameFormat ?? downloadSettings.filenameFormat;
         const parts = format === 'title-artist'
           ? [track.title, track.artist]
           : [track.artist, track.title];
         const base = cleanName(parts.join(' - '));
-        let destination = '';
-        for(let number=0;number<100;number++){
-          const candidate=path.join(root,`${base}${number?` (${number+1})`:''}.${extension}`);if(!within(root,candidate))throw new Error('文件路径无效');
-          try {
-            await publishDownload(temporary, candidate);
-            destination = candidate;
-            break;
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        if (remote) {
+          await publishRemote(task, temporary, base, extension, track, assets, signal);
+        } else {
+          const authorizedRoot=await directoryPath(task.directoryId);if(authorizedRoot!==root)throw new Error('保存目录授权已改变');
+          let destination = '';
+          for(let number=0;number<100;number++){
+            const candidate=path.join(root,`${base}${number?` (${number+1})`:''}.${extension}`);if(!within(root,candidate))throw new Error('文件路径无效');
+            try {
+              await publishDownload(temporary, candidate);
+              destination = candidate;
+              break;
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+            }
           }
+          if(!destination)throw new Error('同名文件过多，请整理下载目录');
+          await unlink(temporary);temporary='';task.path=destination;task.format=extension.toUpperCase();const finished=await stat(destination);task.bytes=finished.size;task.total=finished.size;
+          Object.assign(task,await saveSidecars(destination,assets,task.saveLyrics));
+          reportSidecarFallback(task, assets.warnings, task.embedMetadata !== false);
+          const indexed=await indexDownloadedFile(destination,task.directoryId,{track,onWarning:message=>assets.warnings.push(message)});await bindOnlineLocal(track,indexed.id);
         }
-        if(!destination)throw new Error('同名文件过多，请整理下载目录');
-        await unlink(temporary);temporary='';task.path=destination;task.format=extension.toUpperCase();const finished=await stat(destination);task.bytes=finished.size;task.total=finished.size;
-        Object.assign(task,await saveSidecars(destination,assets,task.saveLyrics,task.embedMetadata !== false));
-        const indexed=await indexDownloadedFile(destination,task.directoryId,{track,onWarning:message=>assets.warnings.push(message)});await bindOnlineLocal(track,indexed.id);
         task.status='completed';completed=true;await save();
         activity.record('completed', {
           source: result.sourceName, quality: result.quality, format: task.format,
@@ -263,7 +337,7 @@ downloadRouter.patch('/downloads/settings', async (req, res) => {
   res.json(settings);
 });
 downloadRouter.get('/downloads/directories',(_req,res)=>res.json(state.directories));
-downloadRouter.get('/downloads',(_req,res)=>res.json([...tasks].reverse().map(task=>{const local=task.status==='completed'&&state.tracks.find(track=>track.path===task.path);let track=null;try{track=local?publicTrack(local):publicOnlineTrack(getOnlineTrack(task.trackId));}catch{}return {...task,track};})));
+downloadRouter.get('/downloads',(_req,res)=>res.json([...tasks].reverse().map(task=>{const local=task.status==='completed'&&state.tracks.find(track=>track.directoryId===task.directoryId&&track.path===task.path);let track=null;try{track=local?publicTrack(local):publicOnlineTrack(getOnlineTrack(task.trackId));}catch{}return {...task,track};})));
 const activeStatuses = ['queued','resolving','downloading','tagging'];
 downloadRouter.delete('/downloads',(_req,res)=>{
   const remaining=tasks.filter(task=>activeStatuses.includes(task.status)||running.has(task.id));
@@ -281,23 +355,26 @@ async function queueDownload(track: OnlineTrack, options: {directoryId?:unknown;
     try { return matchesLocalTrack(getOnlineTrack(task.trackId), track); } catch { return false; }
   };
   if (automatic && (await hasLocalCopy(track) || (await Promise.all(tasks.filter(task => task.path && sameSong(task)).map(async task =>
-    stat(task.path!).then(file => file.isFile(), () => false)
+    task.directoryId === webDavDirectoryId ? false : stat(task.path!).then(file => file.isFile(), () => false)
   ))).some(Boolean))) return;
 
   const settings = downloadSettings;
+  const source = musicSource();
+  const connection = source === 'webdav' ? getWebDav() : null;
+  if (source === 'webdav' && !connection) throw new Error('请先配置 WebDAV 音乐存储目录');
   const defaultDirectory = settings.directory
     ? downloadDirectories.find(item => item.path === settings.directory)
-    : state.directories[0];
-  const directoryId = String(options.directoryId || defaultDirectory?.id || '');
+    : state.directories.find(item => activeMusicDirectory(item.id, source));
+  const directoryId = connection ? webDavDirectoryId : String(options.directoryId || defaultDirectory?.id || '');
   const quality = String(options.quality || settings.quality);
   if (!directoryId) throw new Error('请先在设置中配置下载保存目录或音乐存储目录');
   if (!downloadQualities.includes(quality)) throw new Error('无效音质');
-  await directoryPath(directoryId);
+  if (!connection) await directoryPath(directoryId);
   await saveOnlineTrack(track);
   if(automatic && tasks.some(task=>activeStatuses.includes(task.status)&&sameSong(task)))return;
   if(tasks.filter(task=>activeStatuses.includes(task.status)).length>=200)throw new Error('待处理下载任务已达上限');
   if(tasks.some(task=>task.trackId===track.id&&task.directoryId===directoryId&&task.quality===quality&&activeStatuses.includes(task.status)))throw new Error('相同歌曲和音质已在下载队列中');
-  const task:DownloadTask={id:randomUUID(),trackId:track.id,title:track.title,artist:track.artist,directoryId,quality,filenameFormat:settings.filenameFormat,saveLyrics:settings.saveLyrics,embedMetadata:settings.embedMetadata,status:'queued',bytes:0,total:0,createdAt:new Date().toISOString()};tasks.push(task);await save();pump();return task;
+  const task:DownloadTask={id:randomUUID(),trackId:track.id,title:track.title,artist:track.artist,directoryId,webDavTarget:connection ? webDavTarget(connection) : undefined,quality,filenameFormat:settings.filenameFormat,saveLyrics:settings.saveLyrics,embedMetadata:settings.embedMetadata,status:'queued',bytes:0,total:0,createdAt:new Date().toISOString()};tasks.push(task);await save();pump();return task;
 }
 
 export async function downloadOnFavorite(track?: OnlineTrack) {
@@ -352,21 +429,29 @@ downloadRouter.post('/downloads/cancel-queued',async(req,res)=>{
   res.json({cancelled,skipped:selected.size-cancelled});
 });
 downloadRouter.post('/downloads/:id/cancel',async(req,res)=>{const task=tasks.find(item=>item.id===req.params.id);if(!task)return res.status(404).json({error:'任务不存在'});if(task.status==='completed')throw new Error('已完成任务不能取消');running.get(task.id)?.abort();task.status='cancelled';await save();res.json(task);});
-downloadRouter.post('/downloads/:id/retry',async(req,res)=>{const task=tasks.find(item=>item.id===req.params.id);if(!task)return res.status(404).json({error:'任务不存在'});if(running.has(task.id)||!['failed','cancelled'].includes(task.status))throw new Error('该任务不能重试');await directoryPath(task.directoryId);task.status='queued';task.error=undefined;task.path=undefined;task.warnings=[];task.lyricPath=undefined;task.coverPath=undefined;task.embeddedLyrics=false;task.embeddedCover=false;await save();res.json(task);pump();});
+downloadRouter.post('/downloads/:id/retry',async(req,res)=>{const task=tasks.find(item=>item.id===req.params.id);if(!task)return res.status(404).json({error:'任务不存在'});if(running.has(task.id)||!['failed','cancelled'].includes(task.status))throw new Error('该任务不能重试');if(task.directoryId===webDavDirectoryId)downloadConnection(task);else await directoryPath(task.directoryId);task.status='queued';task.error=undefined;task.path=undefined;task.warnings=[];task.lyricPath=undefined;task.coverPath=undefined;task.embeddedLyrics=false;task.embeddedCover=false;await save();res.json(task);pump();});
+function reportSidecarFallback(sidecars: { lyricPath?: string; coverPath?: string }, warnings: string[], embed: boolean) {
+  if (!embed) return;
+  if (sidecars.lyricPath) warnings.push('歌词未内嵌，使用同名 LRC 文件');
+  if (sidecars.coverPath) warnings.push('封面未内嵌，使用同名图片文件');
+}
+
 downloadRouter.post('/downloads/:id/enrich',async(req,res)=>{
   const task=tasks.find(item=>item.id===req.params.id);if(!task||task.status!=='completed'||!task.path)return res.status(400).json({error:'请选择已完成的下载任务'});
+  if(task.directoryId===webDavDirectoryId)throw new Error('请在 WebDAV 曲库的文件整理中补全标签');
   if(running.size>=2)throw new Error('任务繁忙，请稍后补全');
   const root=await directoryPath(task.directoryId),file=await realpath(task.path);if(!within(root,file))throw new Error('目录授权已失效');
   const track=getOnlineTrack(task.trackId),controller=new AbortController();running.set(task.id,controller);task.status='tagging';task.error=undefined;await save();
+  const { saveLyrics, embedMetadata } = downloadSettings;
   const wait=req.query.wait==='1';
   if(!wait)res.status(202).json(task);
   const work=(async()=>{
-    try{const assets=await enrichAudio(file,path.extname(file).slice(1).toLowerCase(),track,controller.signal);await directoryPath(task.directoryId);controller.signal.throwIfAborted();const sidecars=await saveSidecars(file,assets,true,true);task.lyricPath=sidecars.lyricPath??task.lyricPath;task.coverPath=sidecars.coverPath??task.coverPath;task.warnings=assets.warnings;task.embeddedLyrics=assets.embeddedLyrics;task.embeddedCover=assets.embeddedCover;const info=await stat(file);task.bytes=info.size;task.total=info.size;const indexed=await indexDownloadedFile(file,task.directoryId,{track,onWarning:message=>assets.warnings.push(message)});await bindOnlineLocal(track,indexed.id);}
+    try{const assets=await enrichAudio(file,path.extname(file).slice(1).toLowerCase(),track,controller.signal,{saveLyrics,embedMetadata});await directoryPath(task.directoryId);controller.signal.throwIfAborted();const sidecars=await saveSidecars(file,assets,saveLyrics);reportSidecarFallback(sidecars,assets.warnings,embedMetadata);task.lyricPath=sidecars.lyricPath??task.lyricPath;task.coverPath=sidecars.coverPath??task.coverPath;task.warnings=assets.warnings;task.embeddedLyrics=assets.embeddedLyrics;task.embeddedCover=assets.embeddedCover;const info=await stat(file);task.bytes=info.size;task.total=info.size;const indexed=await indexDownloadedFile(file,task.directoryId,{track,onWarning:message=>assets.warnings.push(message)});await bindOnlineLocal(track,indexed.id);}
     catch(error){task.warnings=[controller.signal.aborted?'补全已取消，原有音频保留':error instanceof Error?error.message:'歌词封面补全失败'];}
     finally{task.status='completed';await save().catch(()=>{});running.delete(task.id);pump();}
   })();
   if(wait){await work;res.json(task);}
 });
-downloadRouter.get('/downloads/:id/lyrics',async(req,res)=>{const task=tasks.find(item=>item.id===req.params.id);if(!task?.lyricPath)return res.status(404).json({error:'歌词文件尚未保存'});const root=await directoryPath(task.directoryId),file=await realpath(task.lyricPath);if(!within(root,file))throw new Error('歌词目录授权失效');res.download(file,path.basename(file));});
-downloadRouter.get('/downloads/:id/file',async(req,res)=>{const task=tasks.find(item=>item.id===req.params.id);if(!task||task.status!=='completed'||!task.path)return res.status(404).json({error:'文件不可用'});const root=await directoryPath(task.directoryId),file=await realpath(task.path);if(!within(root,file)||!(await stat(file)).isFile())throw new Error('文件已移除或目录授权失效');res.download(file,path.basename(file));});
+downloadRouter.get('/downloads/:id/lyrics',async(req,res)=>{const task=tasks.find(item=>item.id===req.params.id);if(!task?.lyricPath)return res.status(404).json({error:'歌词文件尚未保存'});if(task.directoryId===webDavDirectoryId)return serveWebDav({path:task.path!,lyricPath:task.lyricPath},'download-lyrics',req,res,downloadConnection(task));const root=await directoryPath(task.directoryId),file=await realpath(task.lyricPath);if(!within(root,file))throw new Error('歌词目录授权失效');res.download(file,path.basename(file));});
+downloadRouter.get('/downloads/:id/file',async(req,res)=>{const task=tasks.find(item=>item.id===req.params.id);if(!task||task.status!=='completed'||!task.path)return res.status(404).json({error:'文件不可用'});if(task.directoryId===webDavDirectoryId)return serveWebDav({path:task.path!,lyricPath:task.lyricPath},'download',req,res,downloadConnection(task));const root=await directoryPath(task.directoryId),file=await realpath(task.path);if(!within(root,file)||!(await stat(file)).isFile())throw new Error('文件已移除或目录授权失效');res.download(file,path.basename(file));});
 setImmediate(pump);

@@ -1316,7 +1316,30 @@ function onAudioEnded() {
   checkPlaybackDownload();
   next(1, true);
 }
+const durationReports = new Set<string>();
+function reportPlaybackDuration() {
+  const media = audio.value;
+  const track = current.value;
+  if (!media || !track || track.online || track.duration > 0 ||
+      !Number.isFinite(media.duration) || media.duration <= 0) return;
+  const endpoint = "/tracks/" + encodeURIComponent(track.id);
+  if (playbackUrl.value !== appUrl("/api" + endpoint + "/audio") || media.currentSrc !== media.src) return;
+  const key = JSON.stringify([track.id, track.size, track.modified]);
+  if (durationReports.has(key)) return;
+  durationReports.add(key);
+  void api(endpoint + "/playback-duration", {
+    method: "POST",
+    body: JSON.stringify({ duration: media.duration, size: track.size, modified: track.modified }),
+  }).then(({ duration: measured }) => {
+    track.duration = measured;
+    const indexed = library.value.tracks.find(item =>
+      item.id === track.id && item.size === track.size && item.modified === track.modified);
+    if (indexed) indexed.duration = measured;
+  }).catch(() => {}).finally(() => durationReports.delete(key));
+}
+
 function loadedMetadata() {
+  reportPlaybackDuration();
   duration.value = Number.isFinite(audio.value?.duration) ? audio.value!.duration : 0;
   if (restorePosition === undefined) return;
   const position = restorePosition;
@@ -1772,6 +1795,7 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
     @timeupdate="updateAudioProgress"
     @ratechange="syncSystemMedia"
     @loadedmetadata="loadedMetadata"
+    @durationchange="reportPlaybackDuration"
     @ended="onAudioEnded"
     @error="playbackError"
   />

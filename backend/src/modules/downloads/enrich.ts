@@ -2,7 +2,7 @@ import { writeFile, readFile, rename, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { parseFile } from 'music-metadata';
-import { getOnlineLyrics } from '../lyrics/online.js';
+import { getDownloadLyrics } from '../lyrics/download.js';
 import { getOnlineCover } from '../catalog/cover.js';
 import type { OnlineTrack } from '../catalog/service.js';
 import { embedTags } from './tags.js';
@@ -19,10 +19,13 @@ export async function enrichAudio(
   let timer:ReturnType<typeof setTimeout>|undefined;
   const cover=Promise.race([getOnlineCover(track.id),new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(new Error('封面获取超时')),20000);})]).finally(()=>clearTimeout(timer));
   const wantLyrics = saveLyrics || embedMetadata;
-  const results=await Promise.allSettled([wantLyrics ? getOnlineLyrics(track,signal) : Promise.resolve(''),cover]);signal.throwIfAborted();
+  const embeddedLyrics = original?.common.lyrics?.map(item => item.text || '').filter(Boolean).join('\n');
+  const lyrics = wantLyrics
+    ? (embeddedLyrics ? Promise.resolve(embeddedLyrics) : getDownloadLyrics(track, signal, original?.format.duration))
+    : Promise.resolve('');
+  const results=await Promise.allSettled([lyrics,cover]);signal.throwIfAborted();
   if(results[0].status==='fulfilled')assets.lyrics=results[0].value;
-  if(wantLyrics && !assets.lyrics)assets.lyrics=original?.common.lyrics?.map(item=>item.text||'').filter(Boolean).join('\n')||'';
-  if(wantLyrics && !assets.lyrics)assets.warnings.push('未获取到歌词，可能为纯音乐或上游暂未提供');
+  if(wantLyrics && !assets.lyrics)assets.warnings.push('未找到可用的匹配歌词');
   if(results[1].status==='fulfilled')assets.cover=results[1].value;
   else if(original?.common.picture?.[0]){const picture=original.common.picture[0];assets.cover={bytes:Buffer.from(picture.data),type:picture.format};}
   else assets.warnings.push('未获取到封面');
@@ -41,9 +44,9 @@ export async function enrichAudio(
   finally{await unlink(output).catch(()=>{});}
   return assets;
 }
-export async function saveSidecars(file:string,assets:DownloadAssets,saveLyrics=true,preferEmbedded=false) {
+export async function saveSidecars(file:string,assets:DownloadAssets,saveLyrics=true) {
   const base=file.slice(0,-path.extname(file).length);let lyricPath:string|undefined,coverPath:string|undefined;
-  if(saveLyrics && assets.lyrics && !(preferEmbedded && assets.embeddedLyrics)){try{lyricPath=base+'.lrc';await writeFile(lyricPath,assets.lyrics+'\n',{encoding:'utf8',flag:'wx'});}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST'){lyricPath=undefined;assets.warnings.push('歌词旁文件保存失败');}else if((await readFile(lyricPath!,'utf8').catch(()=>''))!==assets.lyrics+'\n')assets.warnings.push('同名歌词已存在且内容不同，未覆盖原文件');}}
-  if(assets.cover && !(preferEmbedded && assets.embeddedCover)){const extension=({'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/avif':'avif'} as Record<string,string>)[assets.cover.type];if(extension)try{coverPath=base+'.'+extension;await writeFile(coverPath,assets.cover.bytes,{flag:'wx'});}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST'){coverPath=undefined;assets.warnings.push('封面旁文件保存失败');}else if(!(await readFile(coverPath!).catch(()=>Buffer.alloc(0))).equals(assets.cover.bytes))assets.warnings.push('同名封面已存在且内容不同，未覆盖原文件');}}
+  if(saveLyrics && assets.lyrics && !assets.embeddedLyrics){try{lyricPath=base+'.lrc';await writeFile(lyricPath,assets.lyrics+'\n',{encoding:'utf8',flag:'wx'});}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST'){lyricPath=undefined;assets.warnings.push('歌词旁文件保存失败');}else if((await readFile(lyricPath!,'utf8').catch(()=>''))!==assets.lyrics+'\n')assets.warnings.push('同名歌词已存在且内容不同，未覆盖原文件');}}
+  if(assets.cover && !assets.embeddedCover){const extension=({'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/avif':'avif'} as Record<string,string>)[assets.cover.type];if(extension)try{coverPath=base+'.'+extension;await writeFile(coverPath,assets.cover.bytes,{flag:'wx'});}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST'){coverPath=undefined;assets.warnings.push('封面旁文件保存失败');}else if(!(await readFile(coverPath!).catch(()=>Buffer.alloc(0))).equals(assets.cover.bytes))assets.warnings.push('同名封面已存在且内容不同，未覆盖原文件');}}
   return {lyricPath,coverPath};
 }

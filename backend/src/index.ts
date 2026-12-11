@@ -77,7 +77,9 @@ app.get('/api/library', (req,res) => {
   const onlineTracksList = Object.values(onlineTracks).map(publicOnlineTrack);
   if (req.query.onlineOnly !== '1') {
     const source = musicSource();
-    return res.json({ ...state, tracks: state.tracks.filter(track => activeMusicDirectory(track.directoryId, source)).map(publicTrack), onlineTracks: onlineTracksList, scan: musicScanStatus(source) });
+    const musicDirectoryConfigured = source === 'webdav' ? Boolean(getWebDav())
+      : state.directories.some(directory => activeMusicDirectory(directory.id, source));
+    return res.json({ ...state, tracks: state.tracks.filter(track => activeMusicDirectory(track.directoryId, source)).map(publicTrack), onlineTracks: onlineTracksList, scan: musicScanStatus(source), musicDirectoryConfigured });
   }
   const onlineIds = new Set(onlineTracksList.map(track => track.id));
   res.json({ directories: [], tracks: [], onlineTracks: onlineTracksList, favorites: state.favorites.filter(id => onlineIds.has(id)), history: state.history.filter(id => onlineIds.has(id)), scan: { running: false, scanned: 0, failed: 0, errors: [] } });
@@ -232,7 +234,24 @@ app.post('/api/history/:id', async (req,res) => {
   await save(); res.json(state.history);
 });
 app.delete('/api/history', async (_req,res) => { state.history=[]; await save(); res.json([]); });
-app.delete('/api/tracks/:id/file',async(req,res)=>{const result=await deleteTrackFiles(req.params.id);await removeDeletedTrack(req.params.id);clearLocalBindings(req.params.id);res.json(result);});
+app.delete('/api/tracks/:id/file',async(req,res)=>{if(organizerStatus.running)return res.status(409).json({error:'请等待文件整理结束'});const result=await deleteTrackFiles(req.params.id);await removeDeletedTrack(req.params.id);clearLocalBindings(req.params.id);res.json(result);});
+app.post('/api/tracks/:id/playback-duration', async (req, res) => {
+  const { duration, modified, size } = req.body ?? {};
+  if (typeof duration !== 'number' || !Number.isFinite(duration) || duration <= 0) {
+    return res.status(400).json({ error: '无效的播放时长' });
+  }
+  const track = state.tracks.find(item => item.id === req.params.id && item.available);
+  if (!track) return res.status(404).json({ error: '歌曲不存在' });
+  if (track.modified !== modified || track.size !== size) {
+    return res.status(409).json({ error: '音频已更改，请重新播放' });
+  }
+  if (!(track.duration > 0)) {
+    track.playbackDuration = duration;
+    track.duration = duration;
+    await save();
+  }
+  res.json({ duration: track.duration });
+});
 app.get('/api/tracks/:id/details',(req,res)=>{const track=state.tracks.find(item=>item.id===req.params.id);if(!track)return res.status(404).json({error:'歌曲不存在'});res.json({...publicTrack(track),fileLocation:track.path});});
 app.get('/api/tracks/:id/download',async(req,res,next)=>{const track=state.tracks.find(item=>item.id===req.params.id);if(!track)return res.status(404).json({error:'歌曲不存在'});if(track.directoryId===webDavDirectoryId)return serveWebDav(track,'download',req,res);const file=await authorizedFile(track);
   const activity=sourceActivity('download',track,track.format);
@@ -249,7 +268,17 @@ app.get('/api/tracks/:id/:action', async (req,res,next) => {
   const file = await authorizedFile(track);
   if(req.params.action === 'audio') { res.setHeader('Cache-Control','private, no-store'); return res.sendFile(file, error => { if(error) next(error); }); }
   if(req.params.action === 'lyrics') return res.json({ text: await lyrics(track) });
-  if(req.params.action === 'cover') { if(track.coverPath)return res.sendFile(await authorizedFile(track,'cover')); const metadata = await parseFile(file); const picture = metadata.common.picture?.[0]; if(!picture) return res.sendStatus(404); res.setHeader('Content-Type',picture.format); res.setHeader('Cache-Control','private, max-age=3600'); return res.send(Buffer.from(picture.data)); }
+  if (req.params.action === 'cover') {
+    if (track.coverPath) {
+      const cover = await authorizedFile(track, 'cover').catch(() => undefined);
+      if (cover) return res.sendFile(cover);
+    }
+    const metadata = await parseFile(file);
+    const picture = metadata.common.picture?.[0];
+    if (!picture) return res.sendStatus(404);
+    return res.set('Content-Type', picture.format).set('Cache-Control', 'private, max-age=3600')
+      .send(Buffer.from(picture.data));
+  }
   res.sendStatus(404);
 });
 app.use(express.static(path.join(root,'frontend/dist')));

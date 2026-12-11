@@ -7,7 +7,7 @@ import { state, save, findStorageDirectory, downloadDirectories, type StoredTrac
 import { recordActivityException } from '../sources/activity.js';
 import type { ScanStatus } from '../../contracts.js';
 import { loadSetting, saveSetting } from '../../db/database.js';
-import { getWebDav, readWebDavTags, scanWebDav, webDavDirectoryId } from './webdav.js';
+import { getWebDav, readWebDavTags, scanWebDav, webDavDirectoryId, webDavOrganizerFiles, webDavRoot } from './webdav.js';
 import { correctReversedCopies, filenameIdentity } from './filename.js';
 import { activeMusicDirectory, filesystemSource, musicSource, type MusicSource } from './source.js';
 function audioVariants(file:string,size:number,metadata:Awaited<ReturnType<typeof parseFile>>){const format=path.extname(file).slice(1).toUpperCase();return [{quality:format==='FLAC'?(metadata.format.bitsPerSample&&metadata.format.bitsPerSample>16?'flac24bit':'flac'):'local',format,size,bitrate:metadata.format.bitrate?Math.round(metadata.format.bitrate/1000):undefined}];}
@@ -155,6 +155,8 @@ async function run(source: MusicSource, signal: AbortSignal) {
             const extension = path.extname(file);
             const fallback = filenameIdentity(path.basename(file, extension));
             const verified = previous?.organizerIdentity;
+            const playbackDuration = previous?.size === info.size && previous.modified === info.mtimeMs
+              ? previous.playbackDuration : undefined;
             found.set(file, {
               id: previous?.id ?? createHash('sha256').update(file).digest('hex').slice(0, 24),
               directoryId: directory.id,
@@ -165,7 +167,8 @@ async function run(source: MusicSource, signal: AbortSignal) {
               organizerIdentity: verified,
               identityIndexed: true,
               album: metadata?.common.album || '未知专辑',
-              duration: metadata?.format.duration || 0,
+              duration: metadata?.format.duration || playbackDuration || 0,
+              playbackDuration,
               format: extension.slice(1).toUpperCase(),
               size: info.size,
               audioVariants: metadata ? audioVariants(file, info.size, metadata) : undefined,
@@ -200,10 +203,16 @@ async function run(source: MusicSource, signal: AbortSignal) {
           organizerIdentity: previous.organizerIdentity,
         });
       }
-      if (previous?.identityIndexed && previous.webDavTagged && previous.hasEmbeddedCover !== undefined && previous.hasEmbeddedLyrics !== undefined && previous.size === track.size &&
+      const sameFile = previous && previous.size === track.size &&
         (previous.webDavEtag && track.webDavEtag
           ? previous.webDavEtag === track.webDavEtag
-          : previous.modified === track.modified && (track.modified > 0 || track.size > 0))) {
+          : previous.modified === track.modified && (track.modified > 0 || track.size > 0));
+      if (sameFile && previous.playbackDuration) {
+        track.duration = previous.playbackDuration;
+        track.playbackDuration = previous.playbackDuration;
+      }
+      if (sameFile && previous.identityIndexed && previous.webDavTagged &&
+          previous.hasEmbeddedCover !== undefined && previous.hasEmbeddedLyrics !== undefined) {
         Object.assign(track, {
           title: previous.title, artist: previous.artist, album: previous.album,
           duration: previous.duration, webDavTagged: true, identityIndexed: true,
@@ -275,6 +284,7 @@ async function run(source: MusicSource, signal: AbortSignal) {
         try {
           const tags = await readWebDavTags(webDav, track, signal);
           Object.assign(track, tags, track.organizerIdentity, {
+            duration: tags.duration || track.duration,
             hasCover: Boolean(track.coverPath || tags.hasEmbeddedCover),
             hasLyrics: Boolean(track.lyricPath || tags.hasEmbeddedLyrics),
           });
@@ -304,32 +314,41 @@ export async function deleteTrackFiles(id:string) {
   if(scan.running||deletingFile)throw new Error('请等待扫描或文件删除结束后重试');
   const track=state.tracks.find(item=>item.id===id);
   if(!track)throw new Error('歌曲不存在');
-  if(track.directoryId === webDavDirectoryId) throw new Error('WebDAV 曲库只读，请在 NAS 上管理文件');
-  deletingFile=true;
+  const release = lockLibraryFiles();
   try {
-    const audio=await authorizedFile(track);
-    if(!(await lstat(track.path)).isFile())throw new Error('不支持删除符号链接');
-    const folder=path.dirname(audio),stem=path.basename(audio,path.extname(audio));
-    const entries=await readdir(folder,{withFileTypes:true});
-    const sideExtensions=new Set(['.lrc','.jpg','.jpeg','.png','.webp','.gif','.avif']);
-    const sameStem=(name:string)=>path.basename(name,path.extname(name)).toLowerCase()===stem.toLowerCase();
-    // Alternate encodings of the same song may share sidecar files, even when not indexed.
-    const shared=entries.some(entry=>entry.isFile()&&sameStem(entry.name)&&extensions.has(path.extname(entry.name).toLowerCase())&&path.join(folder,entry.name)!==audio);
-    const candidates=shared?[]:entries.filter(entry=>entry.isFile()&&sameStem(entry.name)&&sideExtensions.has(path.extname(entry.name).toLowerCase())).map(entry=>path.join(folder,entry.name));
-    const sidecars:string[]=[];
-    for(const file of candidates){
-      const resolved=await realpath(file);
-      if(!within(folder,resolved)||!(await lstat(file)).isFile())throw new Error('关联文件路径无效');
-      const used=state.tracks.some(item=>item.id!==id&&[item.coverPath,item.lyricPath].some(value=>value&&path.resolve(value)===path.resolve(file)));
-      if(!used)sidecars.push(file);
+    const warnings: string[] = [];
+    if (track.directoryId === webDavDirectoryId) {
+      const connection = getWebDav();
+      const expectedId = connection && createHash('sha256')
+        .update(webDavRoot(connection) + '\0' + track.path).digest('hex').slice(0, 24);
+      if (!connection || !activeMusicDirectory(track.directoryId) || expectedId !== id) {
+        throw new Error('WebDAV 目录已变更，请刷新曲库后重试');
+      }
+      await webDavOrganizerFiles(connection).remove(track);
+    } else {
+      const audio=await authorizedFile(track);
+      if(!(await lstat(track.path)).isFile())throw new Error('不支持删除符号链接');
+      const folder=path.dirname(audio),stem=path.basename(audio,path.extname(audio));
+      const entries=await readdir(folder,{withFileTypes:true});
+      const sideExtensions=new Set(['.lrc','.jpg','.jpeg','.png','.webp','.gif','.avif']);
+      const sameStem=(name:string)=>path.basename(name,path.extname(name)).toLowerCase()===stem.toLowerCase();
+      // Alternate encodings of the same song may share sidecar files, even when not indexed.
+      const shared=entries.some(entry=>entry.isFile()&&sameStem(entry.name)&&extensions.has(path.extname(entry.name).toLowerCase())&&path.join(folder,entry.name)!==audio);
+      const candidates=shared?[]:entries.filter(entry=>entry.isFile()&&sameStem(entry.name)&&sideExtensions.has(path.extname(entry.name).toLowerCase())).map(entry=>path.join(folder,entry.name));
+      const sidecars:string[]=[];
+      for(const file of candidates){
+        const resolved=await realpath(file);
+        if(!within(folder,resolved)||!(await lstat(file)).isFile())throw new Error('关联文件路径无效');
+        const used=state.tracks.some(item=>item.id!==id&&[item.coverPath,item.lyricPath].some(value=>value&&path.resolve(value)===path.resolve(file)));
+        if(!used)sidecars.push(file);
+      }
+      await unlink(audio); // If Windows denies removal of an open file, leave metadata and sidecars intact.
+      for(const file of sidecars){try{await unlink(file);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')warnings.push('未能删除关联文件：'+path.basename(file));}}
     }
-    await unlink(audio); // If Windows denies removal of an open file, leave metadata and sidecars intact.
-    const warnings:string[]=[];
-    for(const file of sidecars){try{await unlink(file);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')warnings.push('未能删除关联文件：'+path.basename(file));}}
     state.tracks=state.tracks.filter(item=>item.id!==id);
     state.favorites=state.favorites.filter(value=>value!==id);
     state.history=state.history.filter(value=>value!==id);
     await save();
     return {ok:true,warnings};
-  } finally {deletingFile=false;}
+  } finally { release(); }
 }

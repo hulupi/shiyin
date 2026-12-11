@@ -25,7 +25,7 @@ import {
 import { requestApi } from "./services/api";
 import { notify, reportError } from "./services/feedback";
 import { isAndroidOnline } from "./services/platform";
-import { androidFileUrl, restoreAndroidMusic } from "./android/smb";
+import { androidFileUrl, restoreAndroidMusic, startAndroidAutomaticOrganizer } from "./android/smb";
 import AppSidebar from "./components/AppSidebar.vue";
 import AppIcon from "./components/AppIcon.vue";
 import DesktopSearch from "./components/DesktopSearch.vue";
@@ -135,8 +135,12 @@ function enqueue(track: Track, next = false) {
   if (!isAndroidOnline || track.online || androidFileUrl(track.fileLocation)) player.value?.enqueue(track, next);
 }
 let timer: ReturnType<typeof setInterval>;
+let stopAndroidOrganizer: (() => void) | undefined;
 onMounted(async () => {
-  if (isAndroidOnline) restoreAndroidMusic();
+  if (isAndroidOnline) {
+    void restoreAndroidMusic();
+    stopAndroidOrganizer = startAndroidAutomaticOrganizer();
+  }
   await Promise.all([
     refreshLibrary(),
     requestApi("/sources/settings")
@@ -151,6 +155,7 @@ onMounted(async () => {
   }, 1200);
 });
 onUnmounted(() => {
+  stopAndroidOrganizer?.();
   clearInterval(timer);
 });
 </script>

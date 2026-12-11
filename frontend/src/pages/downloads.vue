@@ -44,6 +44,7 @@ const emit = defineEmits<{
 }>();
 interface Task {
   track?: Track;
+  directoryId?: string;
   id: string;
   title: string;
   artist: string;
@@ -151,7 +152,7 @@ async function clearRecords(){
 const retryable = computed(() => batchScope.value.filter(task => task.status === "failed"));
 const queued = computed(() => batchScope.value.filter(task => task.status === "queued"));
 function needsEnrichment(task: Task) {
-  if(isAndroidOnline || task.status !== "completed") return false;
+  if(isAndroidOnline || task.directoryId === "desktop-webdav" || task.status !== "completed") return false;
   // Online track flags describe lookup capabilities, not files already on disk.
   const local = task.track && !task.track.online ? task.track : undefined;
   const hasLyrics = task.embeddedLyrics || task.lyricPath || local?.hasLyrics;

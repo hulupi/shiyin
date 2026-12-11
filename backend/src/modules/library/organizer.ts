@@ -3,13 +3,15 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { imageSize } from 'image-size';
-import { parseFile } from 'music-metadata';
+import { createReadStream } from 'node:fs';
+import { parseStream } from 'music-metadata';
 import { loadSetting, saveSetting } from '../../db/database.js';
 import { save, state } from '../../db/store.js';
+import { normalizeTitle, sameCatalogSong } from '../catalog/match.js';
 import { getOnlineCover } from '../catalog/cover.js';
 import { cacheCatalogTracks, searchPlatform } from '../catalog/service.js';
 import { saveSidecars, type DownloadAssets } from '../downloads/enrich.js';
-import { embedTags } from '../downloads/tags.js';
+import { embedTags, flacPreambleOffset } from '../downloads/tags.js';
 import { platforms } from '../sources/protocol.js';
 import { getOnlineLyrics } from '../lyrics/online.js';
 import { authorizedFile, lockLibraryFiles, startScan } from './service.js';
@@ -40,9 +42,6 @@ export function saveOrganizerSettings(input: Record<string, unknown>) {
 
 export const organizerStatus = { running: false, completed: 0, total: 0, checked: 0, updated: 0, incomplete: 0, errors: [] as string[], changes: [] as { id: string; title: string; path: string; actions: string[] }[] };
 const normalize = (value: string) => value.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
-const normalizeTitle = (value: string) => normalize(value).replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[‐‑–—]/g, '-');
-const normalizeArtist = (value: string) => value.normalize('NFKC').toLowerCase()
-  .split(/\s*(?:[&,、;；]|\s+(?:and|feat\.?|ft\.?)\s+)\s*/i).map(normalize).filter(Boolean).sort().join(',');
 const sideExtensions = new Set(['.lrc', '.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif']);
 type LocalTrack = typeof state.tracks[number];
 
@@ -106,8 +105,22 @@ function canVerifyIdentity(track: LocalTrack) {
   );
 }
 
-function canEmbed(track: LocalTrack) {
-  return ['.mp3', '.flac'].includes(path.extname(track.path).toLowerCase());
+async function readOrganizerAudio(file: string, mimeType?: string) {
+  const size = (await stat(file)).size;
+  if (!mimeType) {
+    const handle = await open(file, 'r');
+    try {
+      if (await flacPreambleOffset(handle) !== undefined) mimeType = 'audio/flac';
+    } finally {
+      await handle.close();
+    }
+  }
+  const stream = createReadStream(file);
+  try {
+    return await parseStream(stream, { size, mimeType }, { skipPostHeaders: true });
+  } finally {
+    stream.destroy();
+  }
 }
 
 async function readOrganizerSidecar(track: LocalTrack, kind: true | 'cover', limit: number, remote?: RemoteFiles) {
@@ -137,8 +150,8 @@ async function organizeTrack(track: LocalTrack, settings: typeof organizerDefaul
   };
   const wantLyrics = !track.hasLyrics;
   const wantCover = !track.hasCover;
-  const useLyricFile = settings.embed && canEmbed(track) && track.hasEmbeddedLyrics === false && !!track.lyricPath;
-  const useCoverFile = settings.embed && canEmbed(track) && track.hasEmbeddedCover === false && !!track.coverPath;
+  const useLyricFile = settings.embed && track.hasEmbeddedLyrics !== true && !!track.lyricPath;
+  const useCoverFile = settings.embed && track.hasEmbeddedCover !== true && !!track.coverPath;
   if (useLyricFile) {
     try {
       const bytes = await readOrganizerSidecar(track, true, 1024 * 1024, remoteFiles);
@@ -183,7 +196,7 @@ async function organizeTrack(track: LocalTrack, settings: typeof organizerDefaul
     let searches = await search(track.title, track.artist);
     type SearchResult = Awaited<ReturnType<typeof searchPlatform>>;
     const matchesIdentity = (candidate: SearchResult['tracks'][number], title: string, artist: string) =>
-      normalizeTitle(candidate.title) === normalizeTitle(title) && normalizeArtist(candidate.artist) === normalizeArtist(artist);
+      sameCatalogSong(candidate, { title, artist });
     const hasMatch = (title: string, artist: string) => searches.some(result =>
       result.status === 'fulfilled' && result.value.tracks.some(candidate => matchesIdentity(candidate, title, artist)));
     const hasKnownIdentity = () => hasMatch(track.title, track.artist) ||
@@ -272,7 +285,7 @@ async function organizeTrack(track: LocalTrack, settings: typeof organizerDefaul
   if (settings.naming !== 'keep' && track.artist !== '未知歌手' && (!remote || track.webDavTagged || matchedTitle !== track.title)) {
     const tags = matchedTitle !== track.title
       ? { title: matchedTitle, artist: matchedArtist }
-      : remote ? track : (await parseFile(file, { skipCovers: true })).common;
+      : remote ? track : (await readOrganizerAudio(file)).common;
     if (tags.title && tags.artist) {
       const names = settings.naming === 'title' ? [tags.title, tags.artist] : [tags.artist, tags.title];
       const stem = names.map(name => name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim()).join('-').replace(/\.+$/, '');
@@ -288,31 +301,39 @@ async function organizeTrack(track: LocalTrack, settings: typeof organizerDefaul
     }
   }
 
-  const extension = filePath.extname(file).slice(1).toLowerCase();
-  const embedLyrics = track.hasEmbeddedLyrics === false ? assets.lyrics : '';
-  const embedCover = track.hasEmbeddedCover === false ? assets.cover : undefined;
-  if (settings.embed && (embedLyrics || embedCover) && ['mp3', 'flac'].includes(extension)) {
+  let embedLyrics = track.hasEmbeddedLyrics !== true ? assets.lyrics : '';
+  let embedCover = track.hasEmbeddedCover !== true ? assets.cover : undefined;
+  if (settings.embed && (embedLyrics || embedCover)) {
     const stage = remoteFiles ? await mkdtemp(path.join(tmpdir(), 'shiyin-organize-')) : undefined;
-    const input = stage ? path.join(stage, 'audio.' + extension) : file;
+    const input = stage ? path.join(stage, 'audio') : file;
     const temporary = path.join(stage ?? path.dirname(file), '.shiyin-organize-' + randomUUID() + '.part');
     try {
       const etag = remoteFiles ? await remoteFiles.download(track, input) : null;
       if (remoteFiles && !etag) throw new Error('服务器未提供文件版本');
-      await embedTags(input, temporary, extension, { ...track, title: matchedTitle, artist: matchedArtist }, embedLyrics, embedCover, AbortSignal.timeout(120000));
-      const verified = await parseFile(temporary);
-      if (!verified.format.codec || (embedLyrics && !verified.common.lyrics?.length) ||
-          (embedCover && !verified.common.picture?.length)) throw new Error('写入后校验失败');
-      if (remoteFiles && etag) {
-        await remoteFiles.replace(file, temporary, etag);
-      } else if (original) {
-        const latest = await lstat(file);
-        if (!latest.isFile() || latest.ino !== original.ino || latest.mtimeMs !== original.mtimeMs ||
-            latest.size !== original.size) throw new Error('文件已变化');
-        await chmod(temporary, original.mode & 0o777);
-        await rename(temporary, file);
+      const { common, format } = await readOrganizerAudio(input);
+      const extension = format.container === 'FLAC' ? 'flac' : /^MPEG (?:1|2|2\.5) Layer 3$/.test(format.codec ?? '') ? 'mp3' : undefined;
+      if (!extension) throw new Error(`实际音频格式为 ${format.codec || format.container || '未知格式'}，仅支持 MP3 和 FLAC 内嵌`);
+      assets.embeddedLyrics = Boolean(common.lyrics?.length);
+      assets.embeddedCover = Boolean(common.picture?.length);
+      if (assets.embeddedLyrics) embedLyrics = '';
+      if (assets.embeddedCover) embedCover = undefined;
+      if (embedLyrics || embedCover) {
+        await embedTags(input, temporary, extension, { ...track, title: matchedTitle, artist: matchedArtist }, embedLyrics, embedCover, AbortSignal.timeout(120000));
+        const verified = await readOrganizerAudio(temporary, extension === 'flac' ? 'audio/flac' : 'audio/mpeg');
+        if (!verified.format.codec || (embedLyrics && !verified.common.lyrics?.length) ||
+            (embedCover && !verified.common.picture?.length)) throw new Error('写入后校验失败');
+        if (remoteFiles && etag) {
+          await remoteFiles.replace(file, temporary, etag);
+        } else if (original) {
+          const latest = await lstat(file);
+          if (!latest.isFile() || latest.ino !== original.ino || latest.mtimeMs !== original.mtimeMs ||
+              latest.size !== original.size) throw new Error('文件已变化');
+          await chmod(temporary, original.mode & 0o777);
+          await rename(temporary, file);
+        }
+        assets.embeddedLyrics = !!verified.common.lyrics?.length;
+        assets.embeddedCover = !!verified.common.picture?.length;
       }
-      assets.embeddedLyrics = !!verified.common.lyrics?.length;
-      assets.embeddedCover = !!verified.common.picture?.length;
     } catch (error) {
       assets.warnings.push('内嵌失败：' + (error as Error).message);
     } finally {
@@ -325,11 +346,11 @@ async function organizeTrack(track: LocalTrack, settings: typeof organizerDefaul
   }
   const newAssets = {
     ...assets,
-    lyrics: wantLyrics ? assets.lyrics : '',
-    cover: wantCover ? assets.cover : undefined,
+    lyrics: wantLyrics && !assets.embeddedLyrics ? assets.lyrics : '',
+    cover: wantCover && !assets.embeddedCover ? assets.cover : undefined,
   };
   const sidecars = settings.sidecars
-    ? await (remoteFiles ? saveWebDavSidecars(file, newAssets, remoteFiles) : saveSidecars(file, newAssets, true, true))
+    ? await (remoteFiles ? saveWebDavSidecars(file, newAssets, remoteFiles) : saveSidecars(file, newAssets))
     : { lyricPath: undefined, coverPath: undefined };
   const actions: string[] = [];
   if (identityConfirmed) {
@@ -437,10 +458,16 @@ export function organizerOverview() {
     group.map(({ id, directoryId, title, artist, album, duration, format, size, path }) =>
       ({ id, directoryId, title, artist, album, duration, format, size, path })),
   );
+  const settings = organizerSettings();
+  const durationProbes = settings.online && (settings.sidecars || settings.embed)
+    ? tracks.filter(track => !(track.duration > 0) && !track.hasLyrics && track.artist !== '未知歌手')
+      .map(({ id, modified, size }) => ({ id, modified, size }))
+    : [];
   return {
     total: tracks.length,
-    missingCover: tracks.filter(track => !track.hasCover && track.hasEmbeddedCover === false).length,
-    missingLyrics: tracks.filter(track => !track.hasLyrics && track.hasEmbeddedLyrics === false).length,
+    durationProbes,
+    missingCover: tracks.filter(track => !track.hasCover && track.hasEmbeddedCover !== true).length,
+    missingLyrics: tracks.filter(track => !track.hasLyrics && track.hasEmbeddedLyrics !== true).length,
     unreadableTags: tracks.filter(track => track.hasEmbeddedCover === undefined || track.hasEmbeddedLyrics === undefined)
       .map(({ id, title, path, coverPath, lyricPath }) => ({ id, title, path, hasCoverSidecar: !!coverPath, hasLyricSidecar: !!lyricPath })),
     duplicates,
@@ -488,8 +515,8 @@ export function startOrganizer(incremental = false) {
       organizerStatus.total = tracks.length;
       for (const track of tracks) {
         if (incremental && before.get(track.id) === fingerprint(track)) continue;
-        const needsEmbedding = settings.embed && canEmbed(track) &&
-          ((track.lyricPath && track.hasEmbeddedLyrics === false) || (track.coverPath && track.hasEmbeddedCover === false));
+        const needsEmbedding = settings.embed &&
+          ((track.lyricPath && track.hasEmbeddedLyrics !== true) || (track.coverPath && track.hasEmbeddedCover !== true));
         if (settings.naming === 'keep' && track.hasCover && track.hasLyrics && !needsEmbedding && !(settings.online && canVerifyIdentity(track))) continue;
         organizerStatus.checked++;
         try {

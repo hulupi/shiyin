@@ -505,6 +505,24 @@ public class ShiyinSmb extends Plugin {
             .replaceAll("[\\s\\p{Z}]+", " ").trim().toLowerCase(Locale.ROOT);
     }
 
+    static void deleteTrack(Uri directory, Uri uri) throws IOException {
+        Login login = loginFor(directory);
+        List<String> root = directory.getPathSegments();
+        List<String> segments = uri.getPathSegments();
+        if (root.isEmpty() || !SCHEME.equals(uri.getScheme()) ||
+                !java.util.Objects.equals(directory.getAuthority(), uri.getAuthority()) ||
+                segments.size() <= root.size() || !segments.subList(0, root.size()).equals(root)) {
+            throw new IOException("歌曲不在当前 SMB 音乐目录");
+        }
+        String name = path(segments.subList(1, segments.size()));
+        try (SMBClient client = new SMBClient(CONFIG);
+             Connection connection = client.connect(login.host);
+             DiskShare share = connect(connection, login, path(root.subList(0, 1)))) {
+            if (!share.fileExists(name)) throw new IOException("SMB 歌曲文件不存在");
+            share.rm(name);
+        }
+    }
+
     static String publishDownload(Uri directory, String filename, boolean allowRename,
                                   ShiyinNetwork.DownloadWriter writer) throws IOException {
         Login login = loginFor(directory);
@@ -642,6 +660,107 @@ public class ShiyinSmb extends Plugin {
         }
     }
 
+    @PluginMethod public void organizeLocal(PluginCall call) {
+        Uri tree = Uri.parse(call.getString("uri", ""));
+        String naming = call.getString("naming", "keep");
+        io.execute(() -> {
+            try {
+                if (!"content".equals(tree.getScheme()) || !DocumentsContract.isTreeUri(tree) ||
+                        !java.util.Set.of("keep", "title", "artist").contains(naming)) {
+                    throw new IOException("请选择手机本地音乐目录并检查整理规则");
+                }
+                JSArray changes = new JSArray();
+                JSArray warnings = new JSArray();
+                var selected = call.getArray("tracks");
+                var targets = new java.util.HashSet<String>();
+                if (selected != null) {
+                    for (int i = 0; i < selected.length(); i++) targets.add(selected.optString(i));
+                }
+                renameLocalMusic(tree, naming, call.getBoolean("sidecars", true), call.getBoolean("embed", false),
+                        call.getObject("assets", new JSObject()), targets, changes, warnings);
+                call.resolve(new JSObject().put("changes", changes).put("warnings", warnings));
+            } catch (IOException | RuntimeException error) {
+                call.reject(error.getMessage() == null ? "无法整理本地音乐目录" : error.getMessage());
+            }
+        });
+    }
+
+    private void renameLocalMusic(Uri tree, String naming, boolean sidecars, boolean embed, JSObject assets,
+                                  java.util.Set<String> targets, JSArray changes, JSArray warnings) throws IOException {
+        var resolver = getContext().getContentResolver();
+        var pending = new ArrayDeque<String>();
+        var visited = new java.util.HashSet<String>();
+        String root = DocumentsContract.getTreeDocumentId(tree);
+        pending.add(root);
+        visited.add(root);
+        while (!pending.isEmpty()) {
+            String folder = pending.removeFirst();
+            Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, folder);
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, folder);
+            var files = new java.util.LinkedHashMap<String, Uri>();
+            try (Cursor cursor = resolver.query(children, new String[] {
+                    Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE
+            }, null, null, null)) {
+                if (cursor == null) throw new IOException("无法读取音乐文件夹");
+                while (cursor.moveToNext()) {
+                    String id = cursor.getString(0);
+                    String name = cursor.getString(1);
+                    if (id == null || name == null || name.startsWith(".")) continue;
+                    boolean directory = Document.MIME_TYPE_DIR.equals(cursor.getString(2));
+                    files.put(name, directory ? null : DocumentsContract.buildDocumentUriUsingTree(tree, id));
+                    if (directory && visited.add(id)) pending.add(id);
+                }
+            }
+            var names = new java.util.HashSet<String>();
+            for (String name : files.keySet()) names.add(name.toLowerCase(java.util.Locale.ROOT));
+            for (var entry : files.entrySet()) {
+                String name = entry.getKey();
+                Uri file = entry.getValue();
+                if (file == null || !isAudio(name) || !targets.contains(file.toString())) continue;
+                int dot = name.lastIndexOf('.');
+                String originalStem = name.substring(0, dot);
+                var online = assets.optJSONObject(file.toString());
+                if (embed || (sidecars && online != null)) {
+                    try {
+                        file = ShiyinLocalOrganizer.write(getContext(), parent, file, name, originalStem, files,
+                                online, embed, sidecars, changes, warnings);
+                    } catch (IOException | RuntimeException error) {
+                        warnings.put(name + "：" + error.getMessage());
+                        continue;
+                    }
+                }
+                if ("keep".equals(naming)) continue;
+                Uri currentFile = file;
+                var tags = new JSObject();
+                readMetadata(tags, metadata -> metadata.setDataSource(getContext(), currentFile));
+                String title = tags.optString("title", "").trim();
+                String artist = tags.optString("artist", "").trim();
+                if (title.isEmpty() || artist.isEmpty()) continue;
+                String stem = name.substring(0, dot).toLowerCase(java.util.Locale.ROOT);
+                String targetStem = ("artist".equals(naming) ? artist + " - " + title : title + " - " + artist)
+                        .replaceAll("[<>:\"/\\\\|?*\\p{Cntrl}]", "_").replaceAll("[. ]+$", "");
+                if (targetStem.isEmpty()) continue;
+                String target = targetStem + name.substring(dot);
+                String targetKey = target.toLowerCase(java.util.Locale.ROOT);
+                if (targetKey.equals(name.toLowerCase(java.util.Locale.ROOT))) continue;
+                boolean related = files.keySet().stream().anyMatch(other -> !name.equals(other) &&
+                        other.toLowerCase(java.util.Locale.ROOT).matches(java.util.regex.Pattern.quote(stem) +
+                                "\\.(lrc|jpg|jpeg|png|webp|gif|avif)"));
+                if (related || (sidecars && online != null) || names.contains(targetKey)) {
+                    warnings.put(name + ((related || (sidecars && online != null)) ? "：有关联歌词或封面，保留原文件名" : "：目标文件名已存在"));
+                    continue;
+                }
+                try {
+                    if (DocumentsContract.renameDocument(resolver, file, target) == null) throw new IOException("无法重命名");
+                    names.add(targetKey);
+                    changes.put(name + " → " + target);
+                } catch (IOException | RuntimeException error) {
+                    warnings.put(name + "：" + error.getMessage());
+                }
+            }
+        }
+    }
+
     private JSObject scanLocal(Uri tree, IntConsumer progress) throws IOException {
         var resolver = getContext().getContentResolver();
         ArrayDeque<String> pending = new ArrayDeque<>();
@@ -653,7 +772,7 @@ public class ShiyinSmb extends Plugin {
         int failures = 0;
         int scanned = 0;
         String[] columns = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
-            Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE};
+            Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED};
         while (!pending.isEmpty()) {
             String folder = pending.removeFirst();
             Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, folder);
@@ -668,6 +787,7 @@ public class ShiyinSmb extends Plugin {
                     } else if (isAudio(name)) {
                         Uri file = DocumentsContract.buildDocumentUriUsingTree(tree, id);
                         JSObject song = entry(name, file, false, cursor.getLong(3));
+                        song.put("modified", cursor.getLong(4));
                         readMetadata(song, metadata -> metadata.setDataSource(getContext(), file));
                         entries.put(song);
                         scanned++;
