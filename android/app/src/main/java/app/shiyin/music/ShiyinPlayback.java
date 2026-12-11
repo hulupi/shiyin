@@ -54,6 +54,12 @@ public final class ShiyinPlayback extends Plugin {
         JSObject state = new JSObject();
         MediaItem item = player.getCurrentMediaItem();
         state.put("id", item == null ? "" : item.mediaId);
+        if (item != null && item.localConfiguration != null) {
+            Uri uri = item.localConfiguration.uri;
+            if ("content".equals(uri.getScheme()) || ShiyinSmb.SCHEME.equals(uri.getScheme()) || ShiyinWebDav.SCHEME.equals(uri.getScheme())) {
+                state.put("localPath", uri.toString());
+            }
+        }
         Bundle extras = item == null ? null : item.mediaMetadata.extras;
         state.put("trackId", extras == null ? "" : extras.getString(ShiyinPlaybackService.TRACK_ID, ""));
         state.put("queueOwner", extras == null ? "" : extras.getString(ShiyinPlaybackService.QUEUE_OWNER, ""));
@@ -78,7 +84,7 @@ public final class ShiyinPlayback extends Plugin {
         if (offline && key == null) return null;
         String mediaPath = call.getString("path", "");
         Uri uri = offline ? ShiyinAudioCache.OFFLINE_URI
-            : mediaPath.startsWith(ShiyinSmb.SCHEME + "://") || mediaPath.startsWith("content://") ? Uri.parse(mediaPath)
+            : mediaPath.startsWith(ShiyinSmb.SCHEME + "://") || mediaPath.startsWith(ShiyinWebDav.SCHEME + "://") || mediaPath.startsWith("content://") ? Uri.parse(mediaPath)
             : ShiyinNetwork.mediaUri(mediaPath);
         if (!offline && !quality.isEmpty()) key = ShiyinAudioCache.streamKey(trackId, quality, uri);
         Bundle extras = new Bundle();

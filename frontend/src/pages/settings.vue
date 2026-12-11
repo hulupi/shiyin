@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LibraryOrganizerSettings from "../components/LibraryOrganizerSettings.vue";
 import { readAndroidDownloadSettings, writeAndroidDownloadSettings } from "../android/downloadSettings";
 import { isAndroidOnline, isDesktop } from "../services/platform";
 defineOptions({ inheritAttrs: false });
@@ -10,6 +11,7 @@ import SourceActivity from "../components/SourceActivity.vue";
 import BackupSettings from "../components/BackupSettings.vue";
 import ChartSettings from "../components/ChartSettings.vue";
 import AndroidSmbSettings from "../components/AndroidSmbSettings.vue";
+import DesktopNetworkDirectory from "../components/DesktopNetworkDirectory.vue";
 import { theme } from "../stores/theme";
 import { playbackDownloadSettings, type PlaybackDownloadSettings } from "../stores/playbackDownload";
 import appLogo from "../../../fpk/ICON_256.PNG?url";
@@ -31,11 +33,12 @@ const sections = ([
   { id: "general", label: "常规设置" },
   { id: "sources", label: "音源管理" },
   { id: "downloads", label: "下载设置" },
+  { id: "organizer", label: "整理策略" },
   { id: "cache", label: "播放缓存" },
   { id: "charts", label: "榜单设置" },
   { id: "logs", label: "日志" },
   { id: "about", label: "关于" },
-] as const).filter(section => section.id !== (isAndroidOnline ? "about" : "cache"));
+] as const).filter(section => isAndroidOnline ? section.id !== "about" && section.id !== "organizer" : section.id !== "cache");
 const detail = ref<HTMLElement>();
 const navigation = ref<HTMLElement>();
 const indicatorCenter = ref<number>();
@@ -102,9 +105,32 @@ watch(navigation, (nav, _, onCleanup) => {
   onCleanup(() => observer.disconnect());
 }, { flush: "post" });
 
-const savedDirectory = computed(() => library.value.directories[0]);
+type MusicSource = "local" | "smb" | "webdav";
+const musicSource = ref<MusicSource>("local");
+const networkMusic = ref({ smb: false, webdav: false });
+const sourceChanging = ref(false);
+const networkDirectoryBusy = ref(false);
+const scanTime = computed(() => library.value.scan.finishedAt
+  ? new Date(library.value.scan.finishedAt).toLocaleString()
+  : "");
+const isSmbPath = (path: string) => path.startsWith("\\\\") || path.startsWith("//");
+const savedDirectory = computed(() => library.value.directories.find(item => !networkMusic.value.smb || !isSmbPath(item.path)));
 const directory = ref("");
 const busy = ref(false);
+async function changeMusicSource(source: MusicSource) {
+  if (sourceChanging.value || source === musicSource.value) return;
+  sourceChanging.value = true;
+  try {
+    const result = await api("/music-source", { method: "POST", body: JSON.stringify({ source }) });
+    library.value.scan = result.scan;
+    musicSource.value = source;
+    await refreshLibrary();
+  } catch (error) {
+    message(error);
+  } finally {
+    sourceChanging.value = false;
+  }
+}
 watch(savedDirectory, (item, previous) => {
   if (item?.id !== previous?.id || item?.path !== previous?.path) {
     directory.value = item?.path ?? "";
@@ -172,6 +198,15 @@ let pendingDownloadSave = Promise.resolve();
 const latestDownloadChanges = new Map<keyof DownloadSettings, symbol>();
 
 onMounted(async () => {
+  if (!isAndroidOnline) {
+    try {
+      const result = await api("/music-source");
+      musicSource.value = result.source;
+      networkMusic.value = { smb: result.smb, webdav: result.webdav };
+    } catch (error) {
+      message(error);
+    }
+  }
   if (isAndroidOnline) {
     downloadSettings.value = { ...readAndroidDownloadSettings(), directory: "", autoDownloadFavorites: false,
       autoDownloadPlayback: false, playbackDownloadPercent: 90 };
@@ -284,21 +319,30 @@ const musicDirectoryPlaceholder = windowsDesktop
             <AndroidSmbSettings />
           </section>
           <section v-if="!isAndroidOnline" class="settings-panel">
-            <div class="section-heading"><h2>存储目录</h2></div>
+            <div class="section-heading"><h2>音乐存储目录</h2></div>
+            <el-radio-group v-if="networkMusic.webdav || networkMusic.smb" :model-value="musicSource"
+              :disabled="sourceChanging || busy || networkDirectoryBusy || library.scan.running"
+              aria-label="音乐存储类型" @change="changeMusicSource($event as MusicSource)">
+              <el-radio value="local">本地</el-radio>
+              <el-radio v-if="networkMusic.smb" value="smb">SMB</el-radio>
+              <el-radio v-if="networkMusic.webdav" value="webdav">WebDAV</el-radio>
+            </el-radio-group>
             <el-form
+              v-if="musicSource === 'local'"
               class="directory-form"
               label-position="top"
               :disabled="busy"
               @submit.prevent="saveDirectory"
             >
               <div class="music-directory-field">
-                <label for="music-directory">从此文件夹扫描并导入本地音乐</label>
+                <label for="music-directory">目录</label>
                 <div class="directory-controls">
                   <el-input
                     id="music-directory"
                     v-model="directory"
                     :placeholder="musicDirectoryPlaceholder"
-                    clearable
+                    :readonly="isDesktop"
+                    :clearable="!isDesktop"
                   >
                     <template v-if="chooseDirectory" #append>
                       <el-button :disabled="choosingDirectory" @click="pickDirectory('music')">选择文件夹</el-button>
@@ -313,20 +357,30 @@ const musicDirectoryPlaceholder = windowsDesktop
                 </div>
               </div>
             </el-form>
+            <DesktopNetworkDirectory v-if="networkMusic.smb" v-show="musicSource === 'smb'"
+              protocol="smb" :disabled="sourceChanging" @busy="networkDirectoryBusy = $event" />
+            <DesktopNetworkDirectory v-if="networkMusic.webdav" v-show="musicSource === 'webdav'"
+              protocol="webdav" :disabled="sourceChanging" @busy="networkDirectoryBusy = $event" />
             <div class="scan-status">
               <span
                 >{{
                   library.scan.running
-                    ? "正在扫描"
+                    ? library.scan.metadata
+                      ? `正在读取音频标签 · ${library.scan.metadata.done} / ${library.scan.metadata.total} 首`
+                      : library.scan.directory
+                        ? `正在读取 WebDAV 目录 ${library.scan.directory}`
+                        : "正在扫描"
                     : library.scan.finishedAt
                       ? "最近扫描已结束"
                       : "等待扫描"
                 }}
-                · 发现 {{ library.scan.scanned }} 首 · 失败
-                {{ library.scan.failed }} 项</span
+                <template v-if="library.scan.running || scanTime">
+                  · 发现 {{ library.scan.scanned }} 首 · 失败 {{ library.scan.failed }} 项
+                </template>
+                <small v-if="scanTime && !library.scan.running" class="scan-time">最近扫描时间 {{ scanTime }}</small></span
               ><el-button
                 class="text-button"
-                :disabled="busy"
+                :disabled="busy || sourceChanging || networkDirectoryBusy"
                 @click="scanLibrary(library.scan.running)"
                 text
                 >{{ library.scan.running ? "取消扫描" : "重新扫描" }}</el-button
@@ -336,12 +390,14 @@ const musicDirectoryPlaceholder = windowsDesktop
               {{ error }}
             </p>
           </section>
-          <section class="settings-panel appearance-panel">
-            <div class="section-heading"><h2>外观主题</h2></div>
-            <el-radio-group v-model="theme" aria-label="外观主题">
-              <el-radio value="light">浅色模式</el-radio>
-              <el-radio value="dark">深色模式</el-radio>
-            </el-radio-group>
+          <section class="settings-panel">
+            <div class="setting-row">
+              <h2>外观主题</h2>
+              <el-select v-model="theme" aria-label="外观主题">
+                <el-option value="light" label="浅色模式" />
+                <el-option value="dark" label="深色模式" />
+              </el-select>
+            </div>
           </section>
           <section class="settings-panel">
             <div class="section-heading"><h2>播放音质</h2></div>
@@ -498,6 +554,9 @@ const musicDirectoryPlaceholder = windowsDesktop
               </div>
             </section>
           </el-form>
+        </section>
+        <section v-if="!isAndroidOnline && activeSection === 'organizer'" class="settings-panel">
+          <LibraryOrganizerSettings class="download-settings-form" />
         </section>
         <section v-show="activeSection === 'charts'" class="settings-panel">
           <ChartSettings />
@@ -716,7 +775,7 @@ const musicDirectoryPlaceholder = windowsDesktop
   gap: 12px;
 }
 .general-settings > :is(.settings-panel, .backup-panel),
-.download-settings-form > .settings-card {
+.download-settings-form > :deep(.settings-card) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
@@ -728,10 +787,6 @@ const musicDirectoryPlaceholder = windowsDesktop
   min-width: 0;
   margin-block: 0;
 }
-.general-settings > .appearance-panel {
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-}
 .general-settings :deep(.backup-actions) { justify-content: flex-end; }
 .general-settings :deep(h2) {
   font-size: 14px;
@@ -740,7 +795,7 @@ const musicDirectoryPlaceholder = windowsDesktop
   color: var(--day-text);
 }
 .general-settings .setting-row,
-.download-settings-form .setting-row {
+.download-settings-form :deep(.setting-row) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   min-height: 32px;
@@ -751,12 +806,12 @@ const musicDirectoryPlaceholder = windowsDesktop
 .download-settings-form .download-directory-row {
   grid-template-columns: minmax(0, 1fr);
 }
-.download-settings-form .setting-row :is(strong, label) {
+.download-settings-form :deep(.setting-row) :is(strong, label) {
   color: var(--day-text);
   font-size: 14px;
   font-weight: 500;
 }
-.download-settings-form .setting-row p {
+.download-settings-form :deep(.setting-row) p {
   color: var(--day-muted);
   font-size: 11px;
   line-height: 1.5;
@@ -783,8 +838,10 @@ const musicDirectoryPlaceholder = windowsDesktop
 }
 .music-directory-field {
   display: grid;
-  gap: 8px;
+  grid-template-columns: 52px minmax(0, 1fr);
+  align-items: center;
 }
+.scan-time { display: block; margin-top: 4px; }
 .general-settings .scan-status {
   justify-content: start;
   flex-wrap: wrap;
@@ -793,10 +850,9 @@ const musicDirectoryPlaceholder = windowsDesktop
 }
 @media (max-width: 700px) {
   .general-settings > :is(.settings-panel, .backup-panel),
-  .download-settings-form > .settings-card {
+  .download-settings-form > :deep(.settings-card) {
     padding: 14px;
   }
-  .general-settings > .appearance-panel { grid-template-columns: minmax(0, 1fr); }
 }
 .settings-detail > :deep(.source-manager > .section-heading),
 .settings-panel > .section-heading {
@@ -926,7 +982,7 @@ const musicDirectoryPlaceholder = windowsDesktop
   min-width: 0;
 }
 .directory-controls > :deep(.el-input) { flex: 1 1 200px; min-width: 0; }
-.setting-row {
+:deep(.setting-row) {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -934,18 +990,18 @@ const musicDirectoryPlaceholder = windowsDesktop
   padding-block: 12px;
   border-top: 1px solid var(--border);
 }
-.setting-row strong { font-weight: 500; }
-.setting-row p {
+:deep(.setting-row strong) { font-weight: 500; }
+:deep(.setting-row p) {
   margin: 4px 0 0;
   color: var(--muted);
   font-size: 12px;
 }
-.setting-row:first-child {
+:deep(.setting-row:first-child) {
   border-top: 0;
   padding-top: 0;
 }
-.setting-row > :deep(.el-switch),
-.setting-row > :deep(.el-segmented) { flex-shrink: 0; }
-.setting-row > :deep(.el-select) { width: 120px; flex: 0 0 120px; }
-.setting-row > :deep(.el-input-number) { width: 112px; flex: 0 0 112px; }
+:deep(.setting-row > .el-switch),
+:deep(.setting-row > .el-segmented) { flex-shrink: 0; }
+:deep(.setting-row > .el-select) { width: 120px; flex: 0 0 120px; }
+:deep(.setting-row > .el-input-number) { width: 112px; flex: 0 0 112px; }
 </style>

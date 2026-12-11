@@ -2,10 +2,11 @@
 import { computed, ref } from "vue";
 import type { Track } from "../../../backend/src/contracts";
 import PageLayout from "../components/PageLayout.vue";
+import LibraryOrganizer from "../components/LibraryOrganizer.vue";
 import CollectionView from "../components/CollectionView.vue";
 import { library, scanLibrary } from "../stores/library";
 import { isAndroidOnline } from "../services/platform";
-import { androidMusicDirectory, androidMusicScanning, androidMusicTracks, scanAndroidMusic } from "../android/smb";
+import { androidMusicDirectory, androidMusicScanned, androidMusicScanning, androidMusicTracks, scanAndroidMusic } from "../android/smb";
 import { navigate } from "../services/router";
 defineProps<{ currentId?: string; playing: boolean; favoriteIds: string[] }>();
 const emit = defineEmits<{
@@ -15,6 +16,7 @@ const emit = defineEmits<{
   notify: [message: string];
   navigate: [page: string];
 }>();
+const organizerOpen = ref(false);
 const query = ref("");
 const sort = ref<"default" | "added-desc" | "added-asc" | "modified-desc">("added-desc");
 const collection = computed(() => isAndroidOnline ? androidMusicTracks.value : library.value.tracks);
@@ -51,6 +53,7 @@ const tracks = computed(() => {
     title="本地音乐"
     local
   >
+    <LibraryOrganizer v-if="!isAndroidOnline" v-model="organizerOpen" />
     <CollectionView
       plain-empty
       v-model:query="query"
@@ -59,7 +62,7 @@ const tracks = computed(() => {
       :playing="playing"
       :favorite-ids="favoriteIds"
       :scan-running="isAndroidOnline ? androidMusicScanning : library.scan.running"
-      :scanned="isAndroidOnline ? collection.length : library.scan.scanned"
+      :scanned="isAndroidOnline ? (androidMusicScanning ? androidMusicScanned : collection.length) : library.scan.scanned"
       @play="(track, list) => emit('play', track, list)"
       @favorite="emit('favorite', $event)"
       @enqueue="(track, next) => emit('enqueue', track, next)"
@@ -70,6 +73,7 @@ const tracks = computed(() => {
       @scan="scan"
     >
       <template #sort>
+        <el-button v-if="!isAndroidOnline" @click="organizerOpen = true">整理</el-button>
         <el-select v-model="sort" aria-label="本地音乐排序" class="library-sort">
           <el-option label="默认顺序" value="default" />
           <el-option label="添加时间 · 最新优先" value="added-desc" />
@@ -116,7 +120,10 @@ const tracks = computed(() => {
 }
 @media (max-width: 700px) {
   .library-page :deep(.song-toolbar) {
-    overflow-x: auto;
+    flex-wrap: wrap;
+  }
+  .library-page :deep(.song-toolbar-search) {
+    flex: 1 0 100%;
   }
 }
 </style>

@@ -1,11 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="true">qq.com</domain>
-        <domain includeSubdomains="true">music.126.net</domain>
-        <domain includeSubdomains="true">kuwo.cn</domain>
-        <domain includeSubdomains="true">kugou.com</domain>
-        <domain includeSubdomains="true">migu.cn</domain>
-    </domain-config>
+    <!-- WebDAV servers are user-configured. Online sources retain their allowlist in ShiyinNetwork. -->
+    <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

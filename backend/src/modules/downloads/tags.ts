@@ -14,7 +14,7 @@ function synchronized(text:string){
   const offset=Number(/\[offset:([+-]?\d+)\]/i.exec(text)?.[1]||0);
   return text.split(/\r?\n/).flatMap(line=>[...line.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)].map(match=>({timeStamp:Math.max(0,Math.round((Number(match[1])*60+Number(match[2]))*1000)+offset),text:line.replace(/\[[^\]]*\]/g,'').trim()}))).sort((a,b)=>a.timeStamp-b.timeStamp);
 }
-async function mp3(input:string,output:string,track:OnlineTrack,lyrics:string,cover:Cover|undefined,signal:AbortSignal){
+async function mp3(input:string,output:string,track:Pick<OnlineTrack, "title" | "artist" | "album">,lyrics:string,cover:Cover|undefined,signal:AbortSignal){
   const file=await open(input,'r');let offset=0;let old:NodeID3.Tags={};
   try{
     const header=await readAt(file,0,10);
@@ -31,14 +31,14 @@ async function mp3(input:string,output:string,track:OnlineTrack,lyrics:string,co
   const header=NodeID3.create(tags);if(header.length>MAX_METADATA)throw new Error('生成的 ID3 标签过大');
   await streamWithHeader(input,output,header,offset,signal);
 }
-function comments(bytes:Buffer|undefined,track:OnlineTrack,lyrics:string){
+function comments(bytes:Buffer|undefined,track:Pick<OnlineTrack, "title" | "artist" | "album">,lyrics:string){
   const entries:Buffer[]=[];let vendor:Buffer=Buffer.from('拾音');
   if(bytes){let cursor=0;const readLength=()=>{if(cursor+4>bytes.length)throw new Error('FLAC 注释损坏');const size=bytes.readUInt32LE(cursor);cursor+=4;return size;};const vendorSize=readLength();if(cursor+vendorSize>bytes.length)throw new Error('FLAC 注释损坏');vendor=bytes.subarray(cursor,cursor+vendorSize);cursor+=vendorSize;const count=readLength();if(count>100000)throw new Error('FLAC 注释数量异常');for(let i=0;i<count;i++){const length=readLength();if(cursor+length>bytes.length)throw new Error('FLAC 注释损坏');const value=bytes.subarray(cursor,cursor+length);cursor+=length;const key=value.toString('utf8').split('=',1)[0].toUpperCase();if(!['TITLE','ARTIST','ALBUM',...(lyrics?['LYRICS','UNSYNCEDLYRICS']:[])].includes(key))entries.push(value);}}
   for(const [key,value]of Object.entries({TITLE:track.title,ARTIST:track.artist,ALBUM:track.album,...(lyrics?{LYRICS:lyrics}:{})}))entries.push(Buffer.from(`${key}=${value}`,'utf8'));
   return Buffer.concat([uint32(vendor.length,true),vendor,uint32(entries.length,true),...entries.flatMap(value=>[uint32(value.length,true),value])]);
 }
 function picture(cover:Cover){const mime=Buffer.from(cover.type,'ascii');const dimensions=imageSize(cover.bytes);if(!dimensions.width||!dimensions.height)throw new Error('无法读取封面尺寸');return Buffer.concat([uint32(3),uint32(mime.length),mime,uint32(0),uint32(dimensions.width),uint32(dimensions.height),uint32(24),uint32(0),uint32(cover.bytes.length),cover.bytes]);}
-async function flac(input:string,output:string,track:OnlineTrack,lyrics:string,cover:Cover|undefined,signal:AbortSignal){
+async function flac(input:string,output:string,track:Pick<OnlineTrack, "title" | "artist" | "album">,lyrics:string,cover:Cover|undefined,signal:AbortSignal){
   const file=await open(input,'r');const blocks:{type:number;bytes:Buffer}[]=[];let offset=4,oldComments:Buffer|undefined;
   try{
     if((await readAt(file,0,4)).toString()!=='fLaC')throw new Error('暂不支持带前置标签的 FLAC');
@@ -50,7 +50,7 @@ async function flac(input:string,output:string,track:OnlineTrack,lyrics:string,c
   await streamWithHeader(input,output,Buffer.concat([Buffer.from('fLaC'),...headers]),offset,signal);
 }
 /** Writes to a new temporary file and copies compressed audio bytes unchanged. */
-export async function embedTags(input:string,output:string,extension:string,track:OnlineTrack,lyrics:string,cover:Cover|undefined,signal:AbortSignal){
+export async function embedTags(input:string,output:string,extension:string,track:Pick<OnlineTrack, "title" | "artist" | "album">,lyrics:string,cover:Cover|undefined,signal:AbortSignal){
   if(extension==='mp3')await mp3(input,output,track,lyrics,cover,signal);
   else if(extension==='flac')await flac(input,output,track,lyrics,cover,signal);
   else throw new Error(`${extension.toUpperCase()} 暂不支持内嵌写入，已保留旁文件`);

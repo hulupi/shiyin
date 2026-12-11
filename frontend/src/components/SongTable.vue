@@ -22,6 +22,7 @@ const props = withDefaults(
   defineProps<{
     tracks: Track[];
     batch?: boolean;
+    batchLocal?: boolean;
     searchable?: boolean;
     disableAlbumLinks?: boolean;
     batchRemoveFavorites?: boolean;
@@ -283,6 +284,7 @@ function clock(seconds: number) {
           <span aria-live="polite">已选 {{ selectedTracks.length }} 首</span>
           <BatchTrackActions
             :tracks="selectedTracks"
+            :local="batchLocal"
             :remove-favorites="batchRemoveFavorites"
             :remove-from-playlist="removeFromPlaylist"
             @done="selectedIds = []"
@@ -367,20 +369,18 @@ function clock(seconds: number) {
                   }}</span
                 ></small
               >
-              <button
-                v-if="
-                  !disableAlbumLinks &&
-                  track.album?.trim() &&
-                  track.album !== '未知专辑'
-                "
-                type="button"
-                class="album-link album-link-compact"
-                :title="track.album"
-                @click.stop="openAlbum(track)"
-                @dblclick.stop
-              >
-                {{ track.album }}
-              </button>
+              <small v-if="batchLocal" class="local-track-metadata">
+                <button
+                  v-if="!disableAlbumLinks && track.album?.trim() && track.album !== '未知专辑'"
+                  type="button"
+                  class="album-link local-album-link"
+                  :title="track.album"
+                  @click.stop="openAlbum(track)"
+                  @dblclick.stop
+                >{{ track.album }}</button>
+                <span v-else class="local-album-link">{{ track.album || '未知专辑' }}</span>
+                <span class="local-duration">{{ track.duration > 0 ? clock(track.duration) : '时长未知' }}</span>
+              </small>
             </div>
           </div>
 
@@ -398,9 +398,7 @@ function clock(seconds: number) {
           >
             {{ track.album }}
           </button>
-          <span v-else class="album" :title="track.album">{{
-            track.album
-          }}</span>
+          <span v-else class="album" :title="track.album">{{ track.album || '未知专辑' }}</span>
           <div
             class="audio-spec"
             :title="
@@ -424,7 +422,7 @@ function clock(seconds: number) {
               fileSize(preferredVariant(track)?.size || track.size)
             }}</small>
           </div>
-          <span class="track-time">{{ clock(track.duration) }}</span>
+          <span class="track-time" :title="track.duration > 0 ? undefined : '时长未知'">{{ track.duration > 0 ? clock(track.duration) : "—" }}</span>
           <el-button
             class="icon-button favorite"
             :class="{ liked: isSongFavorite(track) }"
@@ -1120,7 +1118,7 @@ function clock(seconds: number) {
     clip-path: inset(50%);
   }
   .song-table .track-row.track-row-checked :deep(.cover) {
-    outline: 1px solid var(--green);
+    outline: 2px solid var(--green);
   }
   .song-table .track-row:has(> .track-selection :focus-visible) {
     outline: 2px solid var(--green);
@@ -1217,27 +1215,30 @@ function clock(seconds: number) {
 .album-dialog-content > .song-table {
   min-height: 0;
 }
-.album-link-compact {
+.song-table .track-info .local-track-metadata {
   display: none;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.local-album-link {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.local-duration {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 @container (max-width: 540px) {
-  .album-link-compact {
-    display: none;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--muted);
+  .song-table .track-info .local-track-metadata {
+    display: flex;
   }
 }
 @media (max-width: 700px) {
-  .album-link-compact {
-    display: none;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--muted);
+  .song-table .track-info .local-track-metadata {
+    display: flex;
   }
 }
 @media (max-width: 700px) {

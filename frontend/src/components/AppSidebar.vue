@@ -18,8 +18,7 @@ const menus = computed(() => [
   "下载管理",
   "播放历史",
   "设置",
-].filter(name => (props.mobileDrawer || name !== "搜索")
-  && (!isAndroidOnline || name !== "下载管理")));
+].filter(name => props.mobileDrawer || name !== "搜索"));
 </script>
 <template>
   <aside class="sidebar" :class="{ 'mobile-drawer': mobileDrawer }">

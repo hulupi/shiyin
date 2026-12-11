@@ -17,6 +17,7 @@ import { requestApi as api } from "../services/api";
 import { confirmAction } from "../services/dialog";
 import { reportError } from "../services/feedback";
 import { library, refreshLibrary } from "../stores/library";
+import { androidScannedTracks } from "../android/smb";
 import PageLayout from "../components/PageLayout.vue";
 import CatalogDetailToolbar from "../components/CatalogDetailToolbar.vue";
 import SongTable from "../components/SongTable.vue";
@@ -46,7 +47,7 @@ const playlists = ref<Playlist[]>([]),
   name = ref(""),
   createOpen = ref(false),
   nameInput = ref<{ focus: () => void }>(),
-  tracks = ref<Track[]>([]),
+  loadedTracks = ref<Track[]>([]),
   detail = ref<Playlist>(),
   busy = ref(false),
   detailLoading = ref(false),
@@ -60,11 +61,19 @@ const selected = computed(() =>
 const trackIndex = computed(
   () =>
     new Map(
-      [...library.value.tracks, ...(library.value.onlineTracks || [])].map(
+      [...library.value.tracks, ...androidScannedTracks.value, ...(library.value.onlineTracks || [])].map(
         (track) => [track.id, track],
       ),
     ),
 );
+const tracks = computed(() => {
+  if (!isAndroidOnline || !detail.value) return loadedTracks.value;
+  const loaded = new Map(loadedTracks.value.map(track => [track.id, track]));
+  return detail.value.trackIds.flatMap(id => {
+    const track = trackIndex.value.get(id) ?? loaded.get(id);
+    return track ? [track] : [];
+  });
+});
 const detailCover = computed(() => {
   const id = detail.value?.trackIds[0];
   return id
@@ -90,15 +99,15 @@ async function open(id: string) {
   controller = active;
   detailLoading.value = true;
   detailError.value = "";
-  tracks.value = [];
+  loadedTracks.value = [];
   detail.value = playlists.value.find((item) => item.id === id);
   try {
     const result = await api("/playlists/" + encodeURIComponent(id), {
       signal: active.signal,
     });
     if (controller !== active || selected.value !== id) return;
-    tracks.value = isAndroidOnline ? result.tracks.filter((track: Track) => track.online) : result.tracks;
-    detail.value = { ...result, count: isAndroidOnline ? tracks.value.length : result.trackIds.length };
+    loadedTracks.value = result.tracks;
+    detail.value = { ...result, count: result.trackIds.length };
   } catch (error) {
     if (!active.signal.aborted && controller === active)
       detailError.value =
@@ -222,7 +231,7 @@ watch(
     else {
       controller?.abort();
       detail.value = undefined;
-      tracks.value = [];
+      loadedTracks.value = [];
       detailLoading.value = false;
       void load();
     }

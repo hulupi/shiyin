@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onDeactivated, onUnmounted, ref } from "vue";
 import type { Track } from "../../../backend/src/contracts";
+import { androidScannedTracks } from "../android/smb";
 import PageLayout from "../components/PageLayout.vue";
 import CollectionView from "../components/CollectionView.vue";
 import CatalogCover from "../components/CatalogCover.vue";
@@ -80,6 +81,7 @@ const collection = computed(() => {
   const ids = new Set(library.value.favorites);
   return [
     ...library.value.tracks,
+    ...androidScannedTracks.value,
     ...(library.value.onlineTracks || []),
   ].filter((track) => ids.has(track.id));
 });

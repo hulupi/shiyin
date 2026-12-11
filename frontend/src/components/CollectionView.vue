@@ -43,7 +43,8 @@ watch(
     <SongTable
       :tracks="tracks"
       :loading="libraryLoading"
-      :batch="favorites"
+      :batch="local || favorites"
+      :batch-local="local"
       :batch-remove-favorites="favorites"
       infinite
       :current-id="currentId"
@@ -91,11 +92,13 @@ watch(
             @update:model-value="emit('update:query', String($event))"
             aria-label="搜索歌曲、歌手、专辑"
             placeholder="搜索歌曲、歌手、专辑"
-          /><el-button
+          /><button
             v-if="query"
+            type="button"
+            class="search-clear"
             aria-label="清空搜索"
             @click="emit('update:query', '')"
-            >×</el-button
+            >×</button
           ></label
         >
       </template>
@@ -187,6 +190,18 @@ watch(
 .search-input input:focus {
   outline: none;
 }
+
+.search-clear {
+  flex: 0 0 22px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: inherit;
+  cursor: pointer;
+}
+.search-clear:hover { color: var(--el-text-color-primary); }
+.search-clear:focus-visible { outline: 1px solid var(--green); }
 
 .search-input:focus-within {
   border-color: var(--green);

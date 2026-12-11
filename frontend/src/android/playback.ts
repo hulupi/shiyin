@@ -13,6 +13,7 @@ export interface AndroidPlaybackItem {
 export interface AndroidPlaybackState {
   id: string;
   trackId?: string;
+  localPath?: string;
   serviceQueue?: boolean;
   queueOwner?: string;
   playing: boolean;

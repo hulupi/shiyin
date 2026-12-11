@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { androidDownloads, downloadAndroidTrack } from "../android/download";
+import { isAndroidOnline } from "../services/platform";
 import { isSongFavorite } from "../stores/library";
 import ListSkeleton from "../components/ListSkeleton.vue";
 import RefreshButton from "../components/RefreshButton.vue";
@@ -54,17 +56,29 @@ interface Task {
   path?: string;
   error?: string;
   lyricPath?: string;
+  savedLyrics?: boolean;
   coverPath?: string;
   embeddedLyrics?: boolean;
   embeddedCover?: boolean;
+  savedCover?: boolean;
   warnings?: string[];
 }
-const tasks = ref<Task[]>([]),
-  busy = ref(""),
+const serverTasks = ref<Task[]>([]);
+const tasks = computed<Task[]>(() => isAndroidOnline ? androidDownloads.map(task => ({
+  ...task,
+  id: String(task.id),
+  title: task.track.title,
+  artist: task.track.artist,
+  bytes: task.received,
+  path: task.destination,
+  error: task.status === "failed" ? task.detail : undefined,
+  warnings: ["completed", "skipped"].includes(task.status) && task.detail ? [task.detail] : undefined,
+})) : serverTasks.value);
+const busy = ref(""),
   keyword = ref(""),
   filter = ref("all"),
   fetching = ref(false),
-  initialLoading = ref(true);
+  initialLoading = ref(!isAndroidOnline);
 const downloadFilters = [
   { value: "all", label: "全部" },
   { value: "queued", label: "等待中" },
@@ -73,6 +87,7 @@ const downloadFilters = [
   { value: "completed", label: "已完成" },
   { value: "failed", label: "失败" },
   { value: "cancelled", label: "已取消" },
+  ...(isAndroidOnline ? [{ value: "skipped", label: "已跳过" }] : []),
 ];
 const status: Record<string, string> = {
   queued: "等待下载",
@@ -82,6 +97,7 @@ const status: Record<string, string> = {
   completed: "已完成",
   failed: "失败",
   cancelled: "已取消",
+  skipped: "已跳过",
 };
 const activeStatuses = ["queued", "resolving", "downloading", "tagging"];
 const waitingCount = computed(() => tasks.value.filter(task => task.status === "queued").length);
@@ -119,6 +135,13 @@ async function clearRecords(){
   batchBusy.value=true;
   try{
     if(!(await confirmAction("清空所有已完成、失败和已取消的下载记录？下载文件和进行中的任务会保留。","清空下载记录")))return;
+    if (isAndroidOnline) {
+      const removed = clearable.value;
+      const active = androidDownloads.filter(task => activeStatuses.includes(task.status));
+      androidDownloads.splice(0, androidDownloads.length, ...active);
+      ElMessage.success("已清空 " + removed + " 条下载记录");
+      return;
+    }
     const result=await api("/downloads",{method:"DELETE"});
     ElMessage.success("已清空 "+result.removed+" 条下载记录");
     await load();
@@ -128,11 +151,11 @@ async function clearRecords(){
 const retryable = computed(() => batchScope.value.filter(task => task.status === "failed"));
 const queued = computed(() => batchScope.value.filter(task => task.status === "queued"));
 function needsEnrichment(task: Task) {
-  if(task.status !== "completed") return false;
+  if(isAndroidOnline || task.status !== "completed") return false;
   // Online track flags describe lookup capabilities, not files already on disk.
   const local = task.track && !task.track.online ? task.track : undefined;
   const hasLyrics = task.embeddedLyrics || task.lyricPath || local?.hasLyrics;
-  const hasCover = task.embeddedCover || task.coverPath || local?.hasCover;
+  const hasCover = task.embeddedCover || task.savedCover || task.coverPath || local?.hasCover;
   return !hasLyrics || !hasCover;
 }
 const enrichable = computed(() => batchScope.value.filter(needsEnrichment));
@@ -147,6 +170,10 @@ async function batchTasks(items: Task[], action: "retry" | "cancel" | "enrich"){
   let success=0, failed=0, warnings=0;
   try {
     if(action==="cancel" && !(await confirmAction("取消当前筛选范围内的 "+ids.length+" 个排队任务？","批量取消")))return;
+    if (isAndroidOnline) {
+      for (const item of items) androidTaskAction(item, action);
+      return;
+    }
     if(action==="cancel"){
       for(let offset=0;offset<ids.length;offset+=200){
         const result=await api("/downloads/cancel-queued",{method:"POST",body:JSON.stringify({ids:ids.slice(offset,offset+200)})});
@@ -203,11 +230,17 @@ watch(
 );
 usePageScroll(() => container.value, loadMore);
 const tableWidth = ref(0);
+const mobileViewport = window.matchMedia("(max-width: 700px)");
+const isMobile = ref(mobileViewport.matches);
+function updateMobileLayout(event: MediaQueryListEvent) {
+  isMobile.value = event.matches;
+}
 const showStatusColumns = computed(() => tableWidth.value >= 1020);
-const compactColumns = computed(() => tableWidth.value < 620);
+const compactColumns = computed(() => isMobile.value || tableWidth.value < 620);
 const showAudioDetails = computed(() => tableWidth.value >= 480);
 let rowsObserver: ResizeObserver | undefined;
 onMounted(() => {
+  mobileViewport.addEventListener("change", updateMobileLayout);
   rowsObserver = new ResizeObserver(() => {
     if (container.value?.clientWidth) tableWidth.value = container.value.clientWidth;
     loadMore();
@@ -217,12 +250,16 @@ onMounted(() => {
   if (element) rowsObserver.observe(element);
   void nextTick(loadMore);
 });
-let timer: ReturnType<typeof setInterval>,
+const pageActive = ref(false);
+const hasActiveDownloads = computed(() =>
+  tasks.value.some(task => activeStatuses.includes(task.status)),
+);
+let timer: ReturnType<typeof setInterval> | undefined,
   loading = false,
   alive = true,
   lastError = "";
 async function load(manual = false) {
-  if (loading) return;
+  if (isAndroidOnline || loading) return;
   loading = true;
   fetching.value = manual;
   try {
@@ -239,7 +276,7 @@ async function load(manual = false) {
         next.length !== tasks.value.length ||
         next.some((task, index) => task !== tasks.value[index])
       )
-        tasks.value = next;
+        serverTasks.value = next;
       lastError = "";
     }
   } catch (e) {
@@ -255,7 +292,19 @@ async function load(manual = false) {
     initialLoading.value = false;
   }
 }
+function androidTaskAction(task: Task, action: string) {
+  const current = androidDownloads.find(item => String(item.id) === task.id);
+  if (action === "cancel" && current?.status === "queued") current.status = "cancelled";
+  if (action === "retry" && current && ["failed", "cancelled"].includes(current.status)) {
+    androidDownloads.splice(androidDownloads.indexOf(current), 1);
+    void downloadAndroidTrack(current.track).catch(() => {});
+  }
+}
 async function action(task: Task, name: string) {
+  if (isAndroidOnline) {
+    androidTaskAction(task, name);
+    return;
+  }
   busy.value = task.id;
   try {
     await api(`/downloads/${task.id}/${name}`, { method: "POST" });
@@ -302,7 +351,7 @@ function trackAction(kind: string, task: Task) {
 }
 function extras(task: Task) {
   return [
-    ...(activeStatuses.includes(task.status)
+    ...((isAndroidOnline ? task.status === "queued" : activeStatuses.includes(task.status))
       ? [{ id: "cancel", name: "取消下载" }]
       : []),
     ...(["failed", "cancelled"].includes(task.status)
@@ -328,9 +377,13 @@ function metadata(task: Task) {
   return [
     { label: "歌词内嵌", done: !!task.embeddedLyrics },
     { label: "封面内嵌", done: !!task.embeddedCover },
-    { label: "LRC保存", done: !!task.lyricPath },
-    { label: "封面保存", done: !!task.coverPath },
+    { label: "LRC保存", done: !!(task.lyricPath || task.savedLyrics) },
+    ...(!isAndroidOnline ? [{ label: "封面保存", done: !!task.coverPath }] : []),
   ];
+}
+function statusLabel(task: Task) {
+  if (isAndroidOnline && task.status === "tagging") return "保存中";
+  return status[task.status] || task.status;
 }
 function percentage(task: Task) {
   return task.status === "completed"
@@ -348,16 +401,31 @@ function tagType(value: string) {
         ? "info"
         : "warning";
 }
-onActivated(() => {
-  void nextTick(loadMore);
-  void load();
+watch([pageActive, hasActiveDownloads], ([active, hasActive]) => {
   clearInterval(timer);
+  if (isAndroidOnline || !active || !hasActive) return;
   timer = setInterval(() => {
     if (!document.hidden) void load();
   }, 1500);
 });
-onDeactivated(() => clearInterval(timer));
+function refreshVisibleDownloads() {
+  if (pageActive.value && !document.hidden) void load();
+}
+onActivated(() => {
+  pageActive.value = true;
+  void nextTick(loadMore);
+  if (isAndroidOnline) return;
+  document.addEventListener("visibilitychange", refreshVisibleDownloads);
+  void load();
+});
+onDeactivated(() => {
+  pageActive.value = false;
+  clearInterval(timer);
+  document.removeEventListener("visibilitychange", refreshVisibleDownloads);
+});
 onUnmounted(() => {
+  document.removeEventListener("visibilitychange", refreshVisibleDownloads);
+  mobileViewport.removeEventListener("change", updateMobileLayout);
   rowsObserver?.disconnect();
   alive = false;
   clearInterval(timer);
@@ -387,7 +455,7 @@ onUnmounted(() => {
       <div class="download-actions">
         <div class="download-record-actions">
           <el-button :disabled="batchBusy || !clearable" @click="clearRecords">清空记录</el-button>
-          <RefreshButton :loading="fetching" @click="load(true)" />
+          <RefreshButton v-if="!isAndroidOnline" :loading="fetching" @click="load(true)" />
         </div>
         <div class="download-search">
           <el-input
@@ -400,13 +468,14 @@ onUnmounted(() => {
       </div>
       <div v-if="batchSelecting" class="download-selection-header" :class="{ compact: compactColumns }">
         <el-checkbox :model-value="allTasksSelected" :indeterminate="batchScope.length > 0 && !allTasksSelected"
-          :disabled="batchBusy || !filtered.length" aria-label="全选列表" @change="selectAllTasks($event === true)" />
+          :disabled="batchBusy || !filtered.length" :aria-label="allTasksSelected ? '取消全选' : '全选列表'"
+          @change="selectAllTasks($event === true)" />
         <div class="download-selection-actions">
           <span aria-live="polite">已选 {{ batchScope.length }} 首</span>
           <div class="download-batch-toolbar">
             <el-button :disabled="batchBusy || !retryable.length" @click="batchTasks(retryable, 'retry')">重试失败</el-button>
             <el-button :disabled="batchBusy || !queued.length" @click="batchTasks(queued, 'cancel')">取消排队</el-button>
-            <el-button :disabled="batchBusy || !enrichable.length" @click="batchTasks(enrichable, 'enrich')">补全歌词和封面</el-button>
+            <el-button v-if="!isAndroidOnline" :disabled="batchBusy || !enrichable.length" @click="batchTasks(enrichable, 'enrich')">补全歌词和封面</el-button>
           </div>
         </div>
         <button type="button" class="download-selection-toggle" aria-label="退出多选" title="退出多选"
@@ -423,6 +492,7 @@ onUnmounted(() => {
             [
               row.track?.available ? 'download-playable-row' : '',
               row.track && currentId === row.track.id ? 'download-current-row' : '',
+              batchSelecting && compactColumns && selectedTaskIds.includes(row.id) ? 'download-row-checked' : '',
             ].filter(Boolean).join(' ')
         "
         @row-click="playTaskRow"
@@ -431,25 +501,33 @@ onUnmounted(() => {
           <ListSkeleton v-if="initialLoading || fetching" class="download-skeleton" label="正在加载下载任务" />
           <span v-else>暂无匹配的下载任务</span>
         </template>
-        <el-table-column label="#" :width="compactColumns ? 32 : 54" align="center">
+        <el-table-column v-if="!isMobile && (!batchSelecting || !compactColumns)" label="#" :width="compactColumns ? 32 : 54" align="center" class-name="download-number-column">
           <template #default="{ row, $index }">
-            <el-checkbox v-if="batchSelecting" :model-value="selectedTaskIds.includes(row.id)"
-              :aria-label="'选择 ' + row.title" :disabled="batchBusy" @click.stop
-              @change="selectedTaskIds = $event ? [...selectedTaskIds, row.id] : selectedTaskIds.filter(id => id !== row.id)" />
+            <el-checkbox v-if="batchSelecting" v-model="selectedTaskIds" :value="row.id"
+              :aria-label="'选择 ' + row.title" :disabled="batchBusy" @click.stop />
             <span v-else class="track-number">{{ $index + 1 }}</span>
           </template>
         </el-table-column>
         <el-table-column label="歌曲 / 音质" class-name="download-song-column" :min-width="compactColumns ? 140 : 240"
-          ><template #default="{ row }"
+          ><template v-if="isMobile" #header>
+            <div class="download-mobile-song-header">
+              <span>歌曲 / 音质</span>
+              <button type="button" class="download-selection-toggle" aria-label="开启多选" title="开启多选"
+                :disabled="!filtered.length || batchBusy" @click="toggleBatchSelection"><AppIcon name="selection" :size="18" /></button>
+            </div>
+          </template><template #default="{ row }"
             ><div
               class="track-info download-track-info"
               :title="row.path ? '保存位置：' + row.path : undefined"
             >
+              <el-checkbox v-if="batchSelecting && compactColumns" v-model="selectedTaskIds"
+                class="download-cover-selection" :value="row.id"
+                :aria-label="'选择 ' + row.title" :disabled="batchBusy" @click.stop />
               <TrackCover
                 v-if="row.track"
                 :track="row.track"
-                :playback="row.track.available"
-                :playable="row.track.available"
+                :playback="row.track.available && !batchSelecting"
+                :playable="row.track.available && !batchSelecting"
                 :playing="currentId === row.track.id && playing"
                 @play="playTask(row)"
               />
@@ -462,12 +540,15 @@ onUnmounted(() => {
                   ><span class="quality-badge">{{
                     qualityName(row.actualQuality || row.quality)
                   }}</span>
+                  <span v-if="!showStatusColumns" class="download-row-status" :data-status="row.status">
+                    {{ statusLabel(row) }}<template v-if="row.status === 'downloading' && row.bytes"> · {{ fileSize(row.bytes) }}{{ row.total > 0 ? " / " + fileSize(row.total) : "" }}</template>
+                  </span>
                 </div>
                 <small class="download-artist-line"
                   ><span class="download-artist">{{ row.artist }}</span
                   ><span
                     v-if="row.track"
-                    class="platform-badge download-mini-tag"
+                    class="platform-badge"
                     :data-platform="
                       row.track.online ? row.track.platform : 'local'
                     "
@@ -476,17 +557,15 @@ onUnmounted(() => {
                         ? platformName(row.track.platform)
                         : "本地"
                     }}</span
-                  ><span
-                    v-if="
-                      row.embeddedLyrics ||
-                      row.lyricPath ||
-                      row.track?.hasLyrics
-                    "
-                    class="lyric-badge download-mini-tag"
-                    >词</span
-                  ></small
-                >
+                  >
+                </small>
               </div>
+            </div>
+            <div v-if="!showStatusColumns && (row.status === 'downloading' || row.warnings?.length || row.error)" class="download-status">
+              <el-progress v-if="row.status === 'downloading'" :percentage="percentage(row)"
+                :indeterminate="row.total <= 0" :show-text="false" :stroke-width="4" />
+              <span v-for="warning in row.warnings" :key="warning" class="download-inline-warning">{{ warning }}</span>
+              <span v-if="row.error" class="download-error-hint">{{ row.error }}</span>
             </div></template
           ></el-table-column
         >
@@ -510,15 +589,16 @@ onUnmounted(() => {
           ><template #default="{ row }"
             ><div class="download-status">
               <el-tag :type="tagType(row.status)" size="small">{{
-                status[row.status] || row.status
+                statusLabel(row)
               }}</el-tag
               ><template v-if="row.status === 'downloading'"
                 ><el-progress
                   :percentage="percentage(row)"
+                  :indeterminate="row.total <= 0"
                   :show-text="false"
                   :stroke-width="4"
                 /><small class="download-size"
-                  >{{ fileSize(row.bytes) }} / {{ fileSize(row.total) }}</small
+                  >{{ fileSize(row.bytes) }}{{ row.total > 0 ? " / " + fileSize(row.total) : "" }}</small
                 ></template
               ><span
                 v-for="warning in row.warnings"
@@ -550,7 +630,7 @@ onUnmounted(() => {
             }}</span></template
           ></el-table-column
         >
-        <el-table-column width="42" align="center"
+        <el-table-column v-if="!isMobile" width="42" align="center"
           ><template #default="{ row }"
             ><el-button
               text
@@ -571,7 +651,7 @@ onUnmounted(() => {
                 :fill="row.track && isSongFavorite(row.track) ? 'currentColor' : 'none'"
               /></el-button></template
         ></el-table-column>
-        <el-table-column width="60" align="center" class-name="download-more-column"
+        <el-table-column v-if="!isMobile" width="60" align="center" class-name="download-more-column"
           ><template #header>
             <button type="button" class="download-selection-toggle" aria-label="开启多选" title="开启多选"
               :disabled="!filtered.length || batchBusy" @click="toggleBatchSelection"><AppIcon name="selection" :size="18" /></button>
@@ -581,7 +661,7 @@ onUnmounted(() => {
               :track="row.track"
               :favorite="isSongFavorite(row.track)"
               :download-url="
-                row.status === 'completed'
+                !isAndroidOnline && row.status === 'completed'
                   ? appUrl('/api/downloads/' + encodeURIComponent(row.id) + '/file')
                   : undefined
               "
@@ -685,21 +765,6 @@ onUnmounted(() => {
   text-overflow: ellipsis;
 }
 
-.lyric-badge {
-  font-size: 12px;
-  border-radius: 3px;
-  padding: 1px 4px;
-  margin-left: 7px;
-  border: 1px solid var(--day-line, #2a4935);
-  color: var(--day-muted, #6b9d7d);
-}
-
-.lyric-badge {
-  margin-left: 4px;
-  border-color: var(--day-line, #36433a);
-  color: var(--day-muted, #85958b);
-}
-
 .icon-button {
   color: var(--day-muted, #87998d);
   position: relative;
@@ -763,8 +828,8 @@ onUnmounted(() => {
 }
 
 .quality-badge {
-  color: var(--day-muted, #66cf78);
-  background: var(--day-selected, #1d3d25);
+  color: var(--quality-badge-text);
+  background: var(--quality-badge-surface);
   padding: 2px 5px;
   border-radius: 3px;
   font-size: 12px;
@@ -775,7 +840,7 @@ onUnmounted(() => {
 .platform-badge {
   display: inline-block;
   margin-left: 7px;
-  padding: 1px 5px;
+  padding: 0 5px;
   border-radius: 3px;
   color: var(--day-muted, #a8b4e1);
   background: var(--day-surface-soft, #262c40);
@@ -936,6 +1001,7 @@ onUnmounted(() => {
   min-width: 0;
 }
 .download-track-info .track-title {
+  color: var(--day-text, #dcebe1);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1000,6 +1066,17 @@ onUnmounted(() => {
 .downloads-page { --download-header-height: 40px; }
 .download-table :deep(.el-table__header th) { height: var(--download-header-height); }
 .download-table.is-selecting :deep(.el-table__header-wrapper) { visibility: hidden; }
+.download-table.is-selecting :deep(.download-number-column > .cell) {
+  display: grid;
+  place-items: center;
+  padding-inline: 0;
+}
+.download-table.is-selecting :deep(.download-number-column .el-checkbox) {
+  margin: 0;
+}
+.download-table.is-selecting :deep(.download-number-column .el-checkbox__label) {
+  display: none;
+}
 .download-table :deep(.el-table__body) {
   border-spacing: 0 var(--song-row-gap);
 }
@@ -1021,6 +1098,25 @@ onUnmounted(() => {
 }
 .download-track-info {
   min-height: 48px;
+}
+.download-cover-selection.el-checkbox {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.download-table :deep(.download-row-checked .cover) {
+  outline: 2px solid var(--green);
+}
+.download-table.is-selecting :deep(.el-table__row) {
+  cursor: pointer;
+}
+.download-table :deep(.download-track-info:has(.download-cover-selection :focus-visible) .cover) {
+  outline: 2px solid var(--green);
+}
+.download-table.is-selecting :deep(.download-song-column > .cell:has(.download-cover-selection)) {
+  padding-inline-start: 7px;
 }
 .download-table :deep(.download-playable-row) {
   cursor: pointer;
@@ -1052,35 +1148,32 @@ onUnmounted(() => {
 .download-track-info .download-artist-line {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 5px;
+  margin-top: 2px;
 }
 .download-artist {
-  margin-right: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.download-table .download-track-info .download-mini-tag {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  height: 16px;
-  margin: 0;
-  padding: 0 4px;
-  border: 1px solid var(--day-line, #354039);
-  border-radius: 3px;
-  font-size: 12px;
-  line-height: 14px;
+.download-artist-line .platform-badge {
+  flex-shrink: 0;
+}
+.download-row-status {
+  flex-shrink: 0;
+  margin-inline-start: auto;
+  color: var(--day-muted, #a2b3a8);
+  font-size: 11px;
   white-space: nowrap;
-  color: var(--day-muted, #758078);
-  background: transparent;
 }
-.download-table .download-track-info .platform-badge[data-platform="local"],
-.download-table .download-track-info .lyric-badge,
-.download-table .download-track-info .download-check-tag.checked {
+.download-row-status[data-status="completed"] {
   color: var(--day-accent-text, #84d6a0);
-  border-color: var(--day-line, #345d40);
-  background: var(--day-selected, #203b29);
+}
+.download-row-status[data-status="failed"] {
+  color: var(--el-color-danger);
+}
+.download-mobile-song-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .download-save-labels {
@@ -1116,7 +1209,7 @@ onUnmounted(() => {
   font-weight: 500;
 }
 .track-info small {
-  font-size: 14px;
+  font-size: 11px;
   line-height: 1.5;
   margin-top: 4px;
   color: var(--day-muted, #a2b3a8);
@@ -1137,10 +1230,6 @@ onUnmounted(() => {
   line-height: 1.4;
   margin-top: 3px;
 }
-.lyric-badge {
-  color: var(--day-text, #a8c8b2);
-}
-.download-table .download-track-info .download-mini-tag,
 .download-table .download-save-labels .download-check-tag {
   height: auto;
   min-height: 20px;
@@ -1183,16 +1272,30 @@ onUnmounted(() => {
   font-size: 12px;
 }
 .download-selection-header > :is(.el-checkbox, button) { justify-self: center; }
-.download-selection-header.compact { grid-template-columns: 32px minmax(0, 1fr) 60px; }
+.download-selection-header.compact { grid-template-columns: 32px minmax(0, 1fr) 32px; }
 .download-selection-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
-.download-selection-actions .download-batch-toolbar { display: flex; flex-wrap: nowrap; gap: 4px; }
+.download-selection-actions .download-batch-toolbar { display: flex; flex: none; flex-wrap: nowrap; gap: 4px; }
 .download-selection-actions .el-button { height: 26px; padding: 0 8px; font-size: 12px; }
+.download-selection-header.compact .download-selection-actions { gap: 4px; }
+.download-selection-header.compact .el-button { padding-inline: 4px; }
 .download-selection-toggle { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; vertical-align: middle; }
 .download-selection-toggle:hover:not(:disabled) { background: var(--day-surface-soft); color: var(--day-text); }
 .download-selection-toggle:disabled { opacity: 0.5; cursor: default; }
 @media (max-width: 700px) {
-  .download-toolbar {
-    margin-bottom: 12px;
+  .download-table :deep(.download-song-column > .cell),
+  .download-table.is-selecting :deep(.download-song-column > .cell:has(.download-cover-selection)) {
+    padding-inline: 8px;
+  }
+  .download-selection-header.compact {
+    padding-inline-end: 6px;
+  }
+  .download-row-status {
+    margin-inline-end: 5px;
+  }
+  .download-summary,
+  .download-toolbar,
+  .download-search {
+    display: none;
   }
   .download-actions {
     flex-direction: column;
@@ -1207,11 +1310,6 @@ onUnmounted(() => {
     min-width: 0;
     padding-inline: 4px;
     font-size: 13px;
-  }
-  .download-search {
-    flex: none;
-    min-width: 0;
-    margin: 0;
   }
 }
 </style>

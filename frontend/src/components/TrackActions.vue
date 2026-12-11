@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import "../styles/mobile-bottom-sheet.scss";
-import { saveAndroidAudio } from "../android/network";
-import { androidArtworkUrl, loadKuwoArtwork } from "../android/artwork";
-import { readAndroidDownloadSettings } from "../android/downloadSettings";
+import { downloadAndroidTrack } from "../android/download";
 import { isAndroidOnline } from "../services/platform";
 import { appUrl } from "../services/urls";
 import { computed, ref } from "vue";
@@ -96,7 +94,7 @@ const entries = computed(() => [
         : "下载文件",
     icon: "下载管理",
   }] : []),
-  ...(!props.track.online && !isAndroidOnline
+  ...(!props.track.online && !isAndroidOnline && props.track.directoryId !== "desktop-webdav"
     ? [{ id: "deleteFile", name: "删除文件", icon: "trash" }]
     : []),
   ...(props.removable
@@ -268,33 +266,8 @@ async function download() {
     if (isAndroidOnline) {
       const track = props.track;
       ElMessage.info("正在下载 " + track.title);
-      const settings = readAndroidDownloadSettings();
-      const songUrl = "/online/" + encodeURIComponent(track.id);
-      const [result, lyrics, coverUrl] = await Promise.all([
-        api(songUrl + "/resolve", { method: "POST", body: JSON.stringify({ quality: settings.quality }) }),
-        settings.embedMetadata || settings.saveLyrics
-          ? api(songUrl + "/lyrics").then(result => String(result.text || "")).catch(() => "")
-          : "",
-        settings.embedMetadata
-          ? androidArtworkUrl(track.image || "") || loadKuwoArtwork(track.id).catch(() => "")
-          : "",
-      ]);
-      const extension = result.quality.startsWith("flac") ? "flac" : "mp3";
-      const parts = settings.filenameFormat === "artist-title"
-        ? [track.artist, track.title] : [track.title, track.artist];
-      const name = parts.filter(Boolean).join(" - ")
-        .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim();
-      let safeName = "";
-      const encoder = new TextEncoder();
-      for (const character of name) {
-        if (encoder.encode(safeName + character).length > 200) break;
-        safeName += character;
-      }
-      const { saved, warning } = await saveAndroidAudio({
-        path: result.audioUrl, filename: (safeName || "music") + "." + extension,
-        title: track.title, artist: track.artist, album: track.album,
-        lyrics, coverUrl, embedMetadata: settings.embedMetadata, saveLyrics: settings.saveLyrics,
-      });
+      const { saved, warning, skipped } = await downloadAndroidTrack(track);
+      if (skipped) ElMessage.info(warning || "NAS 已有这首歌");
       if (saved && warning) ElMessage.warning("歌曲已保存，" + warning);
       else if (saved) emit("notify", "歌曲已保存");
       return;

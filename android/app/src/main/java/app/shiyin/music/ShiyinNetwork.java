@@ -2,15 +2,11 @@ package app.shiyin.music;
 
 import android.content.Context;
 import android.content.ContentResolver;
-import android.content.ContentValues;
 import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
-import android.security.NetworkSecurityPolicy;
 import android.util.Base64;
-import android.os.Build;
-import android.os.Environment;
-import android.provider.MediaStore;
+import android.provider.DocumentsContract;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -81,6 +77,13 @@ public final class ShiyinNetwork extends Plugin {
         return addresses;
     }
 
+    private static boolean allowsHttpMedia(String host) {
+        for (String domain : new String[] {"qq.com", "music.126.net", "kuwo.cn", "kugou.com", "migu.cn"}) {
+            if (host.equals(domain) || host.endsWith("." + domain)) return true;
+        }
+        return false;
+    }
+
     private static HttpUrl publicUrl(String value, boolean media) throws IOException {
         HttpUrl url = value == null ? null : HttpUrl.parse(value);
         if (url == null || !url.username().isEmpty() || !url.password().isEmpty()
@@ -89,7 +92,7 @@ public final class ShiyinNetwork extends Plugin {
         }
         if (!url.isHttps()) {
             if (!media) throw new IOException("在线接口需要 HTTPS 地址");
-            if (!NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(url.host())) {
+            if (!allowsHttpMedia(url.host())) {
                 // Some sources return HTTP links for hosts that also serve the same path over HTTPS.
                 url = url.newBuilder().scheme("https").build();
             }
@@ -205,14 +208,28 @@ public final class ShiyinNetwork extends Plugin {
     @PluginMethod
     public void download(PluginCall call) {
         String filename = call.getString("filename", "music.mp3");
-        boolean flac = filename.endsWith(".flac");
+        Uri directory = Uri.parse(call.getString("directoryUri", ""));
+        boolean smb = ShiyinSmb.SCHEME.equals(directory.getScheme());
+        boolean webDav = ShiyinWebDav.SCHEME.equals(directory.getScheme());
+        if (!smb && !webDav && !("content".equals(directory.getScheme()) && DocumentsContract.isTreeUri(directory))) {
+            call.reject("请先在音乐存储目录中选择扫描文件夹");
+            return;
+        }
+        if (!smb && !webDav && getContext().checkUriPermission(directory, android.os.Process.myPid(),
+                android.os.Process.myUid(), android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            call.reject("扫描目录没有写入权限，请在设置中重新选择该文件夹");
+            return;
+        }
+        boolean requestedFlac = filename.endsWith(".flac");
         if (filename.trim().isEmpty() || filename.contains("/") || filename.contains("\\")
-                || (!flac && !filename.endsWith(".mp3"))) {
+                || (!requestedFlac && !filename.endsWith(".mp3"))) {
             call.reject("无效的歌曲文件名");
             return;
         }
         IO.execute(() -> {
             File temporary = null;
+            boolean saving = false;
             try {
                 String lyrics = call.getString("lyrics", "").trim();
                 boolean embed = call.getBoolean("embedMetadata", true);
@@ -226,39 +243,70 @@ public final class ShiyinNetwork extends Plugin {
                     if (response.code() != 200 || !isAudio(response)) throw new IOException("Invalid audio response");
                     try (InputStream input = response.body().byteStream();
                          OutputStream output = new java.io.FileOutputStream(temporary)) {
-                        if (copy(input, output) == 0) throw new IOException("Empty audio response");
+                        int id = call.getInt("id", 0);
+                        long total = response.body().contentLength();
+                        long received = copyDownload(input, output, id, total);
+                        if (received == 0) throw new IOException("Empty audio response");
+                        reportDownloadProgress(id, received, total, true);
                     }
                 }
 
                 String warning = "";
+                if ((saveLyrics || embed) && lyrics.isEmpty()) {
+                    try (InputStream original = new java.io.FileInputStream(temporary)) {
+                        lyrics = ShiyinDownloadTags.readLyrics(original);
+                    } catch (IOException | RuntimeException ignored) { /* The original may have no readable tags. */ }
+                }
                 ShiyinDownloadTags.Cover cover = null;
+                boolean originalHasCover = false;
                 if (embed && !coverUrl.isEmpty()) {
                     try { cover = downloadCover(coverUrl); }
-                    catch (IOException | RuntimeException error) { warning = "封面获取失败"; }
+                    catch (IOException | RuntimeException ignored) { /* Fall back to the downloaded audio. */ }
                 }
-                if (embed && coverUrl.isEmpty()) warning = "未获取到封面";
-                if ((saveLyrics || embed) && lyrics.isEmpty()) warning = appendWarning(warning, "未获取到歌词");
+                if (embed && cover == null) {
+                    cover = embeddedCover(temporary);
+                    originalHasCover = cover != null;
+                    if (cover == null) warning = coverUrl.isEmpty() ? "音源未提供封面" : "在线封面获取失败";
+                }
 
+                saving = true;
                 String actualName;
                 boolean hasLyrics = false;
+                boolean embeddedCover = originalHasCover;
+                boolean savedCover = false;
+                boolean savedLyrics = false;
+                String format;
                 try (RandomAccessFile input = new RandomAccessFile(temporary, "r")) {
+                    ShiyinDownloadTags.AudioFormat detected;
+                    try { detected = ShiyinDownloadTags.audioFormat(input); }
+                    catch (IOException ignored) { detected = null; }
+                    format = detected == null ? (requestedFlac ? "flac" : "mp3") : detected.extension();
+                    String outputFilename = filename.substring(0, filename.lastIndexOf('.') + 1) + format;
+                    String mime = detected == null ? (requestedFlac ? "audio/flac" : "audio/mpeg") : detected.mime();
                     ShiyinDownloadTags.Header header = new ShiyinDownloadTags.Header(new byte[0], 0, false);
                     if (embed || (saveLyrics && !lyrics.isEmpty())) {
                         String title = call.getString("title", "");
                         String artist = call.getString("artist", "");
                         String album = call.getString("album", "");
                         try {
-                            header = flac
-                                ? ShiyinDownloadTags.flac(input, embed, title, artist, album, lyrics, cover)
-                                : ShiyinDownloadTags.mp3(input, embed, title, artist, album, lyrics, cover);
+                            if (detected == null || !(format.equals("flac") || format.equals("mp3"))) {
+                                if (embed) warning = appendWarning(warning, "当前音频格式不支持写入标签，已保留原音频");
+                            } else {
+                                input.seek(format.equals("flac") ? detected.offset() : 0);
+                                header = format.equals("flac")
+                                    ? ShiyinDownloadTags.flac(input, embed, title, artist, album, lyrics, cover)
+                                    : ShiyinDownloadTags.mp3(input, embed, title, artist, album, lyrics, cover);
+                                embeddedCover = embed && cover != null;
+                            }
                         } catch (IOException error) {
+                            android.util.Log.w("ShiyinDownload", "Unable to write " + format + " tags", error);
                             if (embed) warning = appendWarning(warning, "标签写入失败，已保留原音频");
                         }
                     }
                     hasLyrics = header.hasLyrics;
                     input.seek(header.offset);
                     byte[] headerBytes = header.bytes;
-                    actualName = publishDownload(filename, flac ? "audio/flac" : "audio/mpeg", true, output -> {
+                    actualName = publishDownload(directory, outputFilename, mime, true, output -> {
                         output.write(headerBytes);
                         byte[] buffer = new byte[32768];
                         int count;
@@ -266,18 +314,54 @@ public final class ShiyinNetwork extends Plugin {
                     });
                 }
 
+                if ((saveLyrics || embed) && lyrics.isEmpty() && !hasLyrics) {
+                    warning = appendWarning(warning, call.getBoolean("lyricRequestFailed", false)
+                        ? "在线歌词请求失败，音频中未找到内嵌歌词" : "音源未提供歌词");
+                }
                 if (saveLyrics && !lyrics.isEmpty() && !hasLyrics) {
                     String sidecar = actualName.substring(0, actualName.lastIndexOf('.')) + ".lrc";
+                    byte[] lrc = (lyrics + "\n").getBytes(StandardCharsets.UTF_8);
                     try {
-                        publishDownload(sidecar, "application/octet-stream", false,
-                            output -> output.write((lyrics + "\n").getBytes(StandardCharsets.UTF_8)));
+                        publishDownload(directory, sidecar, "application/octet-stream", false,
+                            output -> output.write(lrc));
+                        savedLyrics = true;
                     } catch (IOException | RuntimeException error) {
                         warning = appendWarning(warning, "同名 LRC 保存失败");
                     }
                 }
-                call.resolve(new JSObject().put("saved", true).put("warning", warning));
+                if (embed && cover != null && !embeddedCover) {
+                    String suffix = switch (cover.mime) {
+                        case "image/png" -> ".png";
+                        case "image/webp" -> ".webp";
+                        case "image/gif" -> ".gif";
+                        case "image/avif" -> ".avif";
+                        case "image/jpeg" -> ".jpg";
+                        default -> "";
+                    };
+                    if (!suffix.isEmpty()) {
+                        String sidecar = actualName.substring(0, actualName.lastIndexOf('.')) + suffix;
+                        byte[] artwork = cover.bytes;
+                        try {
+                            publishDownload(directory, sidecar, cover.mime, false, output -> output.write(artwork));
+                            savedCover = true;
+                        } catch (IOException | RuntimeException error) {
+                            warning = appendWarning(warning, "同名封面保存失败");
+                        }
+                    }
+                }
+                call.resolve(new JSObject().put("saved", true).put("warning", warning)
+                    .put("embeddedLyrics", hasLyrics).put("embeddedCover", embeddedCover)
+                    .put("savedCover", savedCover).put("savedLyrics", savedLyrics).put("filename", actualName).put("format", format));
             } catch (IOException | RuntimeException error) {
-                call.reject("下载失败，请检查网络和手机存储空间后重试");
+                if (saving && webDav) {
+                    String detail = error instanceof IOException ? error.getMessage() : null;
+                    call.reject((detail == null ? "无法写入 WebDAV 音乐目录" : detail) + "，请检查 NAS 写入和重命名权限");
+                    return;
+                }
+                call.reject(saving
+                    ? (smb ? "无法写入 SMB 扫描目录，请检查 NAS 连接及共享目录写入权限"
+                           : "无法写入手机扫描目录，请检查写入权限和剩余空间")
+                    : "下载失败，请检查网络和手机存储空间后重试");
             } finally {
                 if (temporary != null) temporary.delete();
             }
@@ -288,15 +372,26 @@ public final class ShiyinNetwork extends Plugin {
         return warning.isEmpty() ? next : warning + "，" + next;
     }
 
-    private static long copy(InputStream input, OutputStream output) throws IOException {
+    private void reportDownloadProgress(int id, long received, long total, boolean saving) {
+        notifyListeners("downloadProgress", new JSObject().put("id", id)
+            .put("received", received).put("total", total).put("saving", saving));
+    }
+
+    private long copyDownload(InputStream input, OutputStream output, int id, long total) throws IOException {
         byte[] buffer = new byte[32768];
-        long total = 0;
+        long received = 0;
+        long nextReport = 0;
         int count;
         while ((count = input.read(buffer)) != -1) {
             output.write(buffer, 0, count);
-            total += count;
+            received += count;
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now >= nextReport) {
+                reportDownloadProgress(id, received, total, false);
+                nextReport = now + 250;
+            }
         }
-        return total;
+        return received;
     }
 
     private static ShiyinDownloadTags.Cover downloadCover(String url) throws IOException {
@@ -317,27 +412,40 @@ public final class ShiyinNetwork extends Plugin {
         }
     }
 
-    private interface DownloadWriter {
+    private static ShiyinDownloadTags.Cover embeddedCover(File audio) {
+        var media = new android.media.MediaMetadataRetriever();
+        try {
+            media.setDataSource(audio.getAbsolutePath());
+            byte[] picture = media.getEmbeddedPicture();
+            return picture == null ? null : new ShiyinDownloadTags.Cover(picture);
+        } catch (IOException | RuntimeException error) {
+            return null;
+        } finally {
+            try { media.release(); } catch (Exception ignored) {}
+        }
+    }
+
+    interface DownloadWriter {
         void write(OutputStream output) throws IOException;
     }
 
-    private String publishDownload(String filename, String mime, boolean allowRename, DownloadWriter writer) throws IOException {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return publishLegacyDownload(filename, allowRename, writer);
+    private String publishDownload(Uri directory, String filename, String mime, boolean allowRename,
+                                   DownloadWriter writer) throws IOException {
+        if (ShiyinSmb.SCHEME.equals(directory.getScheme())) {
+            return ShiyinSmb.publishDownload(directory, filename, allowRename, writer);
+        }
+        if (ShiyinWebDav.SCHEME.equals(directory.getScheme())) {
+            return ShiyinWebDav.publishDownload(getContext(), directory, filename, mime, allowRename, writer);
         }
         ContentResolver resolver = getContext().getContentResolver();
-        ContentValues metadata = new ContentValues();
-        metadata.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
-        metadata.put(MediaStore.MediaColumns.MIME_TYPE, mime);
-        metadata.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/拾音");
-        metadata.put(MediaStore.MediaColumns.IS_PENDING, 1);
-        Uri destination = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, metadata);
+        Uri parent = DocumentsContract.buildDocumentUriUsingTree(directory, DocumentsContract.getTreeDocumentId(directory));
+        Uri destination = DocumentsContract.createDocument(resolver, parent, mime, filename);
         if (destination == null) throw new IOException("Cannot create download");
         boolean published = false;
         try {
             String name;
             try (android.database.Cursor cursor = resolver.query(destination,
-                    new String[]{MediaStore.MediaColumns.DISPLAY_NAME}, null, null, null)) {
+                    new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
                 if (cursor == null || !cursor.moveToFirst()) throw new IOException("Cannot read download name");
                 name = cursor.getString(0);
             }
@@ -346,34 +454,13 @@ public final class ShiyinNetwork extends Plugin {
                 if (output == null) throw new IOException("Cannot open destination");
                 writer.write(output);
             }
-            ContentValues complete = new ContentValues();
-            complete.put(MediaStore.MediaColumns.IS_PENDING, 0);
-            if (resolver.update(destination, complete, null, null) != 1) throw new IOException("Cannot publish download");
             published = true;
             return name;
         } finally {
             if (!published) {
-                try { resolver.delete(destination, null, null); } catch (RuntimeException ignored) { }
+                try { DocumentsContract.deleteDocument(resolver, destination); }
+                catch (IOException | RuntimeException ignored) { }
             }
-        }
-    }
-
-    private synchronized String publishLegacyDownload(String filename, boolean allowRename, DownloadWriter writer) throws IOException {
-        File directory = getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-        if (directory == null) throw new IOException("Storage unavailable");
-        File temporary = File.createTempFile("music-", ".part", directory);
-        try {
-            try (OutputStream output = new java.io.FileOutputStream(temporary)) { writer.write(output); }
-            File destination = new File(directory, filename);
-            int extension = filename.lastIndexOf('.');
-            for (int index = 1; destination.exists(); index++) {
-                if (!allowRename) throw new IOException("Sidecar name already exists");
-                destination = new File(directory, filename.substring(0, extension) + " (" + index + ")" + filename.substring(extension));
-            }
-            if (!temporary.renameTo(destination)) throw new IOException("Cannot publish download");
-            return destination.getName();
-        } finally {
-            temporary.delete();
         }
     }
 

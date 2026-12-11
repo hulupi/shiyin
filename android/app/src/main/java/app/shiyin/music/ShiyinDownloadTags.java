@@ -46,6 +46,32 @@ final class ShiyinDownloadTags {
         }
     }
 
+    record AudioFormat(String extension, String mime, long offset) {}
+
+    static AudioFormat audioFormat(RandomAccessFile input) throws IOException {
+        input.seek(0);
+        if (input.length() < 10) return null;
+        byte[] prefix = read(input, 10);
+        long offset = 0;
+        if (prefix[0] == 'I' && prefix[1] == 'D' && prefix[2] == '3') {
+            offset = 10L + uint(prefix, 6, 4, 7) + ((prefix[3] == 4 && (prefix[5] & 16) != 0) ? 10 : 0);
+        }
+        if (input.length() - offset < 12) return null;
+        input.seek(offset);
+        byte[] signature = read(input, 12);
+        ByteBuffer bytes = ByteBuffer.wrap(signature);
+        int magic = bytes.getInt();
+        if (magic == 0x664c6143) return new AudioFormat("flac", "audio/flac", offset);
+        if (bytes.getInt(4) == 0x66747970) return new AudioFormat("m4a", "audio/mp4", offset);
+        if (magic == 0x4f676753) return new AudioFormat("ogg", "audio/ogg", offset);
+        if (magic == 0x52494646 && bytes.getInt(8) == 0x57415645) return new AudioFormat("wav", "audio/wav", offset);
+        if ((signature[0] & 255) == 255 && (signature[1] & 224) == 224) {
+            if ((signature[1] & 6) != 0) return new AudioFormat("mp3", "audio/mpeg", offset);
+            if ((signature[1] & 0xf6) == 0xf0) return new AudioFormat("aac", "audio/aac", offset);
+        }
+        return null;
+    }
+
     private static byte[] utf8(String value) { return value.getBytes(StandardCharsets.UTF_8); }
 
     private static int uint(byte[] bytes, int offset, int width, int bits) throws IOException {
@@ -81,6 +107,73 @@ final class ShiyinDownloadTags {
 
     private static byte[] text(String value, int version) {
         return version == 4 ? utf8(value) : value.getBytes(StandardCharsets.UTF_16);
+    }
+
+    static String readLyrics(java.io.InputStream stream) throws IOException {
+        java.io.DataInputStream input = new java.io.DataInputStream(stream);
+        byte[] header = new byte[4];
+        input.readFully(header);
+        if (header[0] == 'I' && header[1] == 'D' && header[2] == '3') {
+            int version = header[3];
+            if (version != 3 && version != 4) return "";
+            byte[] rest = new byte[6];
+            input.readFully(rest);
+            if (rest[1] != 0) return "";
+            int length = uint(rest, 2, 4, 7);
+            if (length > LIMIT) return "";
+            byte[] body = new byte[length];
+            input.readFully(body);
+            for (int cursor = 0; cursor + 10 <= body.length && body[cursor] != 0;) {
+                int size = uint(body, cursor + 4, 4, version == 4 ? 7 : 8);
+                int start = cursor + 10;
+                if (size > body.length - start) return "";
+                if (size > 4 && new String(body, cursor, 4, StandardCharsets.US_ASCII).equals("USLT")
+                    && body[cursor + 9] == 0) {
+                    int encoding = body[start];
+                    boolean wide = encoding == 1 || encoding == 2;
+                    int step = wide ? 2 : 1;
+                    int end = start + size;
+                    for (int pos = start + 4; pos + step <= end; pos += step) {
+                        if (body[pos] != 0 || (wide && body[pos + 1] != 0)) continue;
+                        java.nio.charset.Charset charset = encoding == 0 ? StandardCharsets.ISO_8859_1
+                            : encoding == 1 ? StandardCharsets.UTF_16 : encoding == 2 ? StandardCharsets.UTF_16BE
+                            : StandardCharsets.UTF_8;
+                        return new String(body, pos + step, end - pos - step, charset).trim();
+                    }
+                }
+                cursor = start + size;
+            }
+        } else if (ByteBuffer.wrap(header).getInt() == 0x664c6143) {
+            int total = 0;
+            do {
+                input.readFully(header);
+                int length = uint(header, 1, 3, 8);
+                total += length + 4;
+                if (total > LIMIT) return "";
+                if ((header[0] & 127) != 4) {
+                    int remaining = length;
+                    while (remaining > 0) {
+                        int skipped = input.skipBytes(remaining);
+                        if (skipped == 0) { input.readByte(); skipped = 1; }
+                        remaining -= skipped;
+                    }
+                    continue;
+                }
+                byte[] block = new byte[length];
+                input.readFully(block);
+                ByteBuffer comments = ByteBuffer.wrap(block).order(ByteOrder.LITTLE_ENDIAN);
+                field(comments);
+                int count = comments.getInt();
+                for (int i = 0; i < count; i++) {
+                    String entry = new String(field(comments), StandardCharsets.UTF_8);
+                    int separator = entry.indexOf('=');
+                    if (separator < 0) continue;
+                    String key = entry.substring(0, separator).toUpperCase(Locale.ROOT);
+                    if (key.equals("LYRICS") || key.equals("UNSYNCEDLYRICS")) return entry.substring(separator + 1).trim();
+                }
+            } while ((header[0] & 128) == 0);
+        }
+        return "";
     }
 
     static Header mp3(RandomAccessFile input, boolean embed, String title, String artist, String album,

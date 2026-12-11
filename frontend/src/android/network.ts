@@ -1,11 +1,12 @@
-import { registerPlugin } from '@capacitor/core';
+import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { Buffer } from 'buffer';
 
 const legacyCatalogHosts = new Set(["c.y.qq.com","kbangserver.kuwo.cn","nmobi.kuwo.cn","nplserver.kuwo.cn","qukudata.kuwo.cn","search.kuwo.cn","songsearch.kugou.com","wapi.kuwo.cn"]);
 
 const capacitorNetwork = registerPlugin<{
   connectionStatus(): Promise<{ connected: boolean; wifi?: boolean }>;
-  download(options: AndroidDownload): Promise<{ saved: boolean; warning?: string }>;
+  addListener(event: "downloadProgress", listener: (progress: AndroidDownloadProgress) => void): Promise<PluginListenerHandle>;
+  download(options: AndroidDownload): Promise<{ saved: boolean; warning?: string; embeddedLyrics?: boolean; embeddedCover?: boolean; savedCover?: boolean; savedLyrics?: boolean; filename?: string; format?: string }>;
   request(options: {
     url: string; method: string; headers: Record<string, string>;
     body?: string; limit: number; timeout?: number;
@@ -47,9 +48,17 @@ export async function isAndroidWifi() {
   return (await capacitorNetwork.connectionStatus().catch(() => null))?.wifi === true;
 }
 
+type AndroidDownloadProgress = { id: number; received: number; total: number; saving?: boolean };
+
+export function listenAndroidDownloadProgress(listener: (progress: AndroidDownloadProgress) => void) {
+  return capacitorNetwork.addListener("downloadProgress", listener);
+}
+
 type AndroidDownload = {
+  id: number;
+  directoryUri: string;
   path: string; filename: string; title: string; artist: string; album: string;
-  lyrics: string; coverUrl: string; embedMetadata: boolean; saveLyrics: boolean;
+  lyrics: string; lyricRequestFailed: boolean; coverUrl: string; embedMetadata: boolean; saveLyrics: boolean;
 };
 
 export function saveAndroidAudio(options: AndroidDownload) {

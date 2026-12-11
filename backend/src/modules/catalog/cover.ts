@@ -53,7 +53,7 @@ async function platformCover(track:OnlineTrack,signal:AbortSignal){
 }
 
 const matchKey=(text:string)=>text.normalize('NFKC').toLowerCase().replace(/[\s、,，&]/g,'');
-async function crossPlatformCover(track:OnlineTrack,signal:AbortSignal){
+async function crossPlatformCover(track:OnlineTrack,signal:AbortSignal,matchDuration:boolean){
   if(!track.title||!track.artist||track.artist==='未知歌手')throw new Error('暂无可用封面');
   const title=matchKey(track.title),artist=matchKey(track.artist);
   const album=track.album==='未知专辑'?'':matchKey(track.album);
@@ -64,6 +64,7 @@ async function crossPlatformCover(track:OnlineTrack,signal:AbortSignal){
       const {tracks}=await searchPlatform(platform,(track.title+' '+track.artist).slice(0,100),1,fallback);
       const candidates=tracks.filter(candidate=>{
         if(matchKey(candidate.title)!==title||matchKey(candidate.artist)!==artist)return false;
+        if(!matchDuration)return true;
         return candidate.duration&&track.duration
           ? Math.abs(candidate.duration-track.duration)<4
           : Boolean(album&&matchKey(candidate.album)===album);
@@ -78,9 +79,10 @@ async function crossPlatformCover(track:OnlineTrack,signal:AbortSignal){
   finally{request.abort();}
 }
 
-export async function getOnlineCover(id:string) {
-  const hit=cache.get(id);if(hit&&hit.expires>Date.now())return hit;
-  if(pending.has(id))return pending.get(id)!;
+export async function getOnlineCover(id:string, {matchDuration=true}: {matchDuration?:boolean} = {}) {
+  const key = matchDuration ? id : JSON.stringify([id, matchDuration]);
+  const hit=cache.get(key);if(hit&&hit.expires>Date.now())return hit;
+  if(pending.has(key))return pending.get(key)!;
   const task=limited(async()=>{
     const track=getOnlineTrack(id);
     const signal=AbortSignal.timeout(18000);
@@ -92,7 +94,7 @@ export async function getOnlineCover(id:string) {
       if(!source.enabled||!source.capabilities.local?.actions.includes('pic'))continue;
       try{const url=await requestSource(source,{source:'local',action:'pic',info:{musicInfo:track.musicInfo}},custom);if(typeof url==='string')return await fetchImage(url,custom,track.platform);}catch{/* Try next source. */}
     }
-    return crossPlatformCover(track,signal);
-  }).then(result=>{cache.set(id,{...result,expires:Date.now()+3600000});while([...cache.values()].reduce((sum,item)=>sum+item.bytes.length,0)>32*1024*1024||cache.size>200)cache.delete(cache.keys().next().value!);return result;}).finally(()=>pending.delete(id));
-  pending.set(id,task);return task;
+    return crossPlatformCover(track,signal,matchDuration);
+  }).then(result=>{cache.set(key,{...result,expires:Date.now()+3600000});while([...cache.values()].reduce((sum,item)=>sum+item.bytes.length,0)>32*1024*1024||cache.size>200)cache.delete(cache.keys().next().value!);return result;}).finally(()=>pending.delete(key));
+  pending.set(key,task);return task;
 }

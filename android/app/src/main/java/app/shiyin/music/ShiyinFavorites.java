@@ -34,11 +34,15 @@ public final class ShiyinFavorites extends Plugin {
         write(storage, current);
     }
 
+    private static boolean supported(String id) {
+        return id.startsWith("online:") || id.startsWith("content://") || id.startsWith(ShiyinSmb.SCHEME + "://") || id.startsWith(ShiyinWebDav.SCHEME + "://");
+    }
+
     private static List<String> ids(JSONArray values) {
         LinkedHashSet<String> result = new LinkedHashSet<>();
         for (int index = 0; index < values.length(); index++) {
             String id = values.optString(index);
-            if (id.startsWith("online:")) result.add(id);
+            if (supported(id)) result.add(id);
         }
         return new ArrayList<>(result);
     }
@@ -73,7 +77,7 @@ public final class ShiyinFavorites extends Plugin {
         getBridge().executeOnMainThread(() -> {
             SharedPreferences storage = store(getContext());
             String id = call.getString("toggleId", "");
-            if (id.startsWith("online:")) toggle(storage, id);
+            if (supported(id)) toggle(storage, id);
             else {
                 List<String> current = tracks(storage);
                 current.removeAll(ids(call.getArray("removeIds", new JSArray())));

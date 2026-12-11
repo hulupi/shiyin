@@ -3,12 +3,13 @@ import { sameFavoriteSong, uniqueFavoriteIds } from '../../../backend/src/song-f
 import { chartTracks, listCharts } from '../../../backend/src/modules/catalog/charts';
 import { collectDiscoverTracks, discoverFilters, discoverPlaylists, discoverTracks, mobileKugouPlaylists, searchPlaylists } from '../../../backend/src/modules/catalog/discover';
 import { albumPlatforms, albumTracks, searchAlbums, validAlbumId } from '../../../backend/src/modules/catalog/albums';
-import { enrichOnlineTrack, getOnlineTrack, onlineTracks, publicOnlineTrack, saveOnlineTrack, searchCatalog } from '../../../backend/src/modules/catalog/service';
+import { enrichOnlineTrack, findOnlineTrack, getOnlineTrack, onlineTracks, publicOnlineTrack, saveOnlineTrack, searchCatalog } from '../../../backend/src/modules/catalog/service';
 import { getOnlineLyrics } from '../../../backend/src/modules/lyrics/online';
 import { SourceScheduler } from '../../../backend/src/modules/sources/scheduler';
 import { prepareAudio, requireAndroidConnection } from './network';
 import { changeAndroidFavorites, getAndroidFavorites } from './favorites';
 import { editSource, importSource, listSources, requestSource, saveSourceSettings, sourceSettings, sources } from './sources';
+import { androidFileUrl, androidScannedTracks } from './smb';
 import { read, write } from './storage';
 
 const scheduler = new SourceScheduler();
@@ -138,6 +139,12 @@ async function resolveStream(track: ReturnType<typeof getOnlineTrack>, quality: 
     audioUrl, lyricUrl: '/online/' + encodeURIComponent(track.id) + '/lyrics' };
 }
 
+async function savePlaylistOnlineTracks(ids: string[]) {
+  if (ids.some(id => typeof id !== 'string' || !id)) throw new Error('歌曲无效');
+  const online = ids.filter(id => !androidFileUrl(id)).map(getOnlineTrack);
+  for (const track of online) await saveOnlineTrack(track);
+}
+
 async function playlistRequest(method: string, id: string, action: string, trackId: string, body: Record<string, any>) {
   const playlists = read<Playlist[]>('playlists', []);
   if (method === 'POST' && id === 'import' && !action) {
@@ -147,14 +154,15 @@ async function playlistRequest(method: string, id: string, action: string, track
     const ids = body.trackIds;
     if (!body.source && (!Array.isArray(ids) || ids.length > 10000 || ids.some(id => typeof id !== 'string')))
       throw new Error('请选择 1–10000 首歌曲');
-    const tracks = body.source
-      ? await collectDiscoverTracks(body.source.platform, body.source.id)
-      : [...new Set<string>(ids)].map(getOnlineTrack);
-    if (!tracks.length) throw new Error('歌单没有可导入的歌曲');
-    for (const track of tracks) await saveOnlineTrack(track);
+    const imported = body.source ? await collectDiscoverTracks(body.source.platform, body.source.id) : undefined;
+    const trackIds = imported ? imported.map(track => track.id) : [...new Set<string>(ids)];
+    if (!trackIds.length) throw new Error('歌单没有可导入的歌曲');
+    if (imported) {
+      for (const track of imported) await saveOnlineTrack(track);
+    } else await savePlaylistOnlineTracks(trackIds);
     const current = read<Playlist[]>('playlists', []);
     if (current.length >= 100) throw new Error('最多支持 100 个歌单');
-    const entry = { id: crypto.randomUUID(), name, trackIds: tracks.map(track => track.id), createdAt: new Date().toISOString() };
+    const entry = { id: crypto.randomUUID(), name, trackIds, createdAt: new Date().toISOString() };
     write('playlists', [...current, entry]);
     return entry;
   }
@@ -181,7 +189,13 @@ async function playlistRequest(method: string, id: string, action: string, track
     return entry;
   }
   if (method === 'GET') {
-    return { ...entry, tracks: entry.trackIds.flatMap(id => onlineTracks[id] ? [publicOnlineTrack(onlineTracks[id])] : []) };
+    const local = new Map(androidScannedTracks.value.map(track => [track.id, track]));
+    return {
+      ...entry, tracks: entry.trackIds.flatMap(id => {
+        const track = local.get(id);
+        return track ? [track] : onlineTracks[id] ? [publicOnlineTrack(onlineTracks[id])] : [];
+      }),
+    };
   }
   if (method === 'DELETE' && !action) write('playlists', playlists.filter(item => item !== entry));
   else if (action === 'tracks') {
@@ -190,9 +204,13 @@ async function playlistRequest(method: string, id: string, action: string, track
       entry.trackIds = entry.trackIds.filter(id => !excluded.has(id));
     } else {
       const ids: string[] = Array.isArray(body.trackIds) ? body.trackIds : [body.trackId];
-      for (const id of ids) getOnlineTrack(id);
-      for (const id of ids) await saveOnlineTrack(getOnlineTrack(id));
-      entry.trackIds = [...new Set([...entry.trackIds, ...ids])];
+      await savePlaylistOnlineTracks(ids);
+      const latest = read<Playlist[]>('playlists', []);
+      const target = latest.find(item => item.id === id);
+      if (!target) throw new Error('歌单不存在');
+      target.trackIds = [...new Set([...target.trackIds, ...ids])];
+      write('playlists', latest);
+      return target;
     }
     write('playlists', playlists);
   }
@@ -299,6 +317,14 @@ export async function requestAndroidApi(path: string, init: RequestInit) {
         const updated = await changeAndroidFavorites({ removeIds });
         return uniqueFavoriteIds(updated, trackId => onlineTracks[trackId]);
       }
+      if (androidFileUrl(id)) {
+        if (query.get('add') === '1') {
+          const existing = await getAndroidFavorites();
+          if (existing.includes(id)) return uniqueFavoriteIds(existing, trackId => onlineTracks[trackId]);
+        }
+        const favorites = uniqueFavoriteIds(await changeAndroidFavorites({ toggleId: id }), trackId => onlineTracks[trackId]);
+        return query.has('feedback') ? { favorites } : favorites;
+      }
       const track = getOnlineTrack(id);
       await saveOnlineTrack(track);
       const ids = await getAndroidFavorites();
@@ -311,10 +337,23 @@ export async function requestAndroidApi(path: string, init: RequestInit) {
     case 'history': {
       let updated: string[] = [];
       if (method !== 'DELETE') {
-        await saveOnlineTrack(getOnlineTrack(id));
-        if (body.logPlayback) logPlaybackOutcome(body.activityId, 'playing');
+        const path = androidFileUrl(body.localPlayback?.path) ?? androidFileUrl(id);
+        const online = findOnlineTrack(id);
         const current = readHistory();
-        updated = [id, ...current.filter(item => item !== id)].slice(0, historyLimit);
+        if (!path && !online) return current;
+        if (body.logPlayback && path) {
+          logPlayback({
+            operationId: crypto.randomUUID(),
+            title: body.localPlayback?.title || '',
+            artist: body.localPlayback?.artist || '',
+            requestedQuality: body.localPlayback?.quality || '',
+            quality: body.localPlayback?.quality || undefined,
+            source: path.startsWith('shiyin-smb://') ? 'SMB 共享' : '手机目录',
+          }, 'playing');
+        } else if (body.logPlayback) logPlaybackOutcome(body.activityId, 'playing');
+        if (online && !path) await saveOnlineTrack(online);
+        const historyId = path ?? id;
+        updated = [historyId, ...current.filter(item => item !== historyId)].slice(0, historyLimit);
       }
       write('history', updated);
       return updated;

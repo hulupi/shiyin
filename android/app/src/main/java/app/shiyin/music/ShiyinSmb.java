@@ -50,6 +50,7 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.IntConsumer;
 
 @UnstableApi
 @CapacitorPlugin(name = "ShiyinSmb")
@@ -58,13 +59,54 @@ public class ShiyinSmb extends Plugin {
     private static final SmbConfig CONFIG = SmbConfig.builder()
         .withTimeout(15, TimeUnit.SECONDS).withSoTimeout(15, TimeUnit.SECONDS).build();
     private static volatile Login active;
+    private static volatile Login saved;
+
+    @Override public void load() {
+        android.content.SharedPreferences prefs = preferences();
+        String id = prefs.getString("id", "");
+        saved = id.isEmpty() ? null : new Login(id, prefs.getString("host", ""),
+            prefs.getString("user", ""), prefs.getString("password", ""), "");
+        String connectedId = prefs.getString("connected-id", "");
+        active = connectedId.isEmpty() ? saved : new Login(connectedId, prefs.getString("connected-host", ""),
+            prefs.getString("connected-user", ""), prefs.getString("connected-password", ""), "");
+    }
+
+    private android.content.SharedPreferences preferences() {
+        return getContext().getSharedPreferences("shiyin-smb", android.content.Context.MODE_PRIVATE);
+    }
+
+    @PluginMethod public void loadDraft(PluginCall call) {
+        android.content.SharedPreferences prefs = preferences();
+        JSObject result = new JSObject();
+        Login login = active;
+        if (login != null) {
+            call.resolve(result.put("host", login.host).put("user", login.user)
+                .put("password", login.password).put("root", itemUri(login, Collections.emptyList()).toString()));
+            return;
+        }
+        for (String key : new String[] { "host", "user", "password" }) {
+            result.put(key, prefs.getString("draft-" + key, ""));
+        }
+        call.resolve(result);
+    }
+
+    @PluginMethod public void saveDraft(PluginCall call) {
+        android.content.SharedPreferences.Editor editor = preferences().edit();
+        for (String key : new String[] { "host", "user", "password" }) {
+            editor.putString("draft-" + key, call.getString(key, ""));
+        }
+        editor.apply();
+        call.resolve();
+    }
+
     private final ExecutorService io = Executors.newSingleThreadExecutor();
 
     private static class Login {
-        final String id = UUID.randomUUID().toString();
+        final String id;
         final String host, user, password, domain;
 
-        Login(String host, String user, String password, String domain) {
+        Login(String id, String host, String user, String password, String domain) {
+            this.id = id;
             this.host = host;
 
             this.user = user;
@@ -141,12 +183,34 @@ public class ShiyinSmb extends Plugin {
         }
         io.execute(() -> {
             try {
-                Login login = new Login(host, user, call.getString("password", ""), "");
-                JSObject result = shares(login);
+                Login previous = active;
+                if (previous == null || !previous.host.equalsIgnoreCase(host) || !previous.user.equals(user)) {
+                    previous = saved;
+                }
+                String id = previous != null && previous.host.equalsIgnoreCase(host) && previous.user.equals(user)
+                    ? previous.id : UUID.randomUUID().toString();
+                Login login = new Login(id, host, user, call.getString("password", ""), "");
+                String directory = call.getString("directory", "").trim();
+                JSObject result;
+                if (directory.isEmpty()) {
+                    result = shares(login);
+                } else {
+                    List<String> segments = new ArrayList<>();
+                    for (String segment : directory.split("/")) {
+                        if (!segment.isEmpty()) segments.add(segment);
+                    }
+                    smbDirectory(login, itemUri(login, segments), false, ignored -> {});
+                    result = listing(new JSArray(), itemUri(login, Collections.emptyList()));
+                }
+                if (!preferences().edit().putString("connected-id", id).putString("connected-host", host)
+                        .putString("connected-user", user).putString("connected-password", login.password).commit()) {
+                    call.reject("无法保存 SMB 连接");
+                    return;
+                }
                 active = login;
                 call.resolve(result);
             } catch (Exception error) {
-                call.reject("无法获取 SMB 共享列表，请检查 NAS 地址、账号和共享权限");
+                call.reject("无法读取 SMB 目录，请检查 NAS 地址、账号和共享权限");
             }
         });
     }
@@ -169,12 +233,13 @@ public class ShiyinSmb extends Plugin {
         return result;
     }
 
-    private static JSObject smbDirectory(Login login, Uri uri, boolean scan) throws IOException {
+    private static JSObject smbDirectory(Login login, Uri uri, boolean scan, IntConsumer progress) throws IOException {
         List<String> segments = uri.getPathSegments();
         if (segments.isEmpty()) throw new IOException("请选择共享文件夹");
         path(segments);
         JSArray entries = new JSArray();
         int failures = 0;
+        int scanned = 0;
         try (SMBClient client = new SMBClient(CONFIG);
              Connection connection = client.connect(login.host);
              DiskShare share = connect(connection, login, segments.get(0))) {
@@ -200,25 +265,284 @@ public class ShiyinSmb extends Plugin {
                         if (scan) pending.add(target);
                         else entries.put(entry(name, targetUri, true, 0));
                     } else if (scan && isAudio(name)) {
-                        long size = item.getEndOfFile();
-                        JSObject song = entry(name, targetUri, false, size);
-                        try (File file = audioFile(share, target)) {
-                            readMetadata(song, metadata -> metadata.setDataSource(new MediaDataSource() {
-                                @Override public long getSize() { return size; }
-                                @Override public int readAt(long position, byte[] buffer, int offset, int length) {
-                                    return file.read(buffer, position, offset, length);
-                                }
-                                @Override public void close() {}
-                            }));
-                        } catch (Exception ignored) { /* File name remains available. */ }
+                        JSObject song = entry(name, targetUri, false, item.getEndOfFile());
+                        song.put("modified", item.getLastWriteTime().toEpochMillis());
                         entries.put(song);
+                        scanned++;
+                        if (scanned == 1 || scanned % 10 == 0) progress.accept(scanned);
                     }
                 }
             }
         }
         JSObject result = listing(entries, uri);
         result.put("failures", failures);
+        result.put("scanned", scanned);
         return result;
+    }
+
+    private final ExecutorService metadataIo = Executors.newSingleThreadExecutor();
+
+    @PluginMethod public void readSmbMetadata(PluginCall call) {
+        metadataIo.execute(() -> {
+            try {
+                Uri root = Uri.parse(call.getString("uri", ""));
+                Login login = loginFor(root);
+                List<String> folder = root.getPathSegments();
+                JSArray files = call.getArray("files");
+                if (folder.isEmpty() || files == null || files.length() > 16) throw new IOException("Invalid metadata batch");
+                JSArray entries = new JSArray();
+                try (SMBClient client = new SMBClient(CONFIG);
+                     Connection connection = client.connect(login.host);
+                     DiskShare share = connect(connection, login, folder.get(0))) {
+                    for (int i = 0; i < files.length(); i++) {
+                        org.json.JSONObject item = files.getJSONObject(i);
+                        Uri uri = Uri.parse(item.getString("uri"));
+                        List<String> segments = uri.getPathSegments();
+                        if (!SCHEME.equals(uri.getScheme()) || !login.id.equals(uri.getAuthority())
+                            || segments.size() <= folder.size()
+                            || !folder.equals(segments.subList(0, folder.size()))) continue;
+                        long size = item.getLong("size");
+                        JSObject tags = new JSObject();
+                        tags.put("uri", uri.toString());
+                        try (File file = audioFile(share, uri.getPathSegments())) {
+                            if (!readMetadata(tags, metadata -> metadata.setDataSource(new MediaDataSource() {
+                                @Override public long getSize() { return size; }
+                                @Override public int readAt(long position, byte[] buffer, int offset, int length) {
+                                    return file.read(buffer, position, offset, length);
+                                }
+                                @Override public void close() {}
+                            }))) continue;
+                        } catch (Exception ignored) { continue; }
+                        entries.put(tags);
+                    }
+                }
+                call.resolve(listing(entries, root));
+            } catch (Exception error) {
+                call.reject("无法读取 SMB 音乐标签");
+            }
+        });
+    }
+
+    private final ExecutorService mediaIo = Executors.newFixedThreadPool(2);
+
+    @PluginMethod public void mediaInfo(PluginCall call) {
+        mediaIo.execute(() -> {
+            Uri uri = Uri.parse(call.getString("uri", ""));
+            boolean cover = call.getBoolean("cover", false);
+            boolean lyrics = call.getBoolean("lyrics", false);
+            JSObject result = new JSObject();
+            try {
+                if ("content".equals(uri.getScheme())) {
+                    if (cover) readCover(result, metadata -> metadata.setDataSource(getContext(), uri));
+                    if (lyrics) {
+                        String text = localSidecar(uri);
+                        if (text.isEmpty()) {
+                            try (var stream = getContext().getContentResolver().openInputStream(uri)) {
+                                if (stream != null) text = ShiyinDownloadTags.readLyrics(stream);
+                            }
+                        }
+                        result.put("text", text);
+                    }
+                } else {
+                    Login login = loginFor(uri);
+                    List<String> segments = uri.getPathSegments();
+                    try (SMBClient client = new SMBClient(CONFIG);
+                         Connection connection = client.connect(login.host);
+                         DiskShare share = connect(connection, login, segments.get(0))) {
+                        if (cover) {
+                            try (File file = audioFile(share, segments)) {
+                                long size = file.getFileInformation().getStandardInformation().getEndOfFile();
+                                readCover(result, metadata -> metadata.setDataSource(new MediaDataSource() {
+                                    @Override public long getSize() { return size; }
+                                    @Override public int readAt(long position, byte[] buffer, int offset, int length) {
+                                        return file.read(buffer, position, offset, length);
+                                    }
+                                    @Override public void close() {}
+                                }));
+                            }
+                        }
+                        if (lyrics) {
+                            String text = "";
+                            List<String> sibling = new ArrayList<>(segments);
+                            sibling.set(sibling.size() - 1, lyricName(sibling.get(sibling.size() - 1)));
+                            try (File file = audioFile(share, sibling); var stream = file.getInputStream()) {
+                                text = readLyricText(stream);
+                            } catch (Exception ignored) { /* Try embedded lyrics next. */ }
+                            if (text.isEmpty()) {
+                                try (File file = audioFile(share, segments); var stream = file.getInputStream()) {
+                                    text = ShiyinDownloadTags.readLyrics(stream);
+                                }
+                            }
+                            result.put("text", text);
+                        }
+                    }
+                }
+                call.resolve(result);
+            } catch (Exception error) {
+                call.reject("无法读取音乐封面或歌词");
+            }
+        });
+    }
+
+    private static String lyricName(String name) {
+        int dot = name.lastIndexOf('.');
+        return (dot < 0 ? name : name.substring(0, dot)) + ".lrc";
+    }
+
+    private String localSidecar(Uri uri) {
+        try {
+            String id = DocumentsContract.getDocumentId(uri);
+            int parent = Math.max(id.lastIndexOf('/'), id.indexOf(':'));
+            if (parent < 0) return "";
+            String sibling = id.substring(0, parent + 1) + lyricName(id.substring(parent + 1));
+            Uri sidecar = DocumentsContract.buildDocumentUriUsingTree(uri, sibling);
+            try (var stream = getContext().getContentResolver().openInputStream(sidecar)) {
+                return stream == null ? "" : readLyricText(stream);
+            }
+        } catch (Exception ignored) { return ""; }
+    }
+
+    static String readLyricText(java.io.InputStream input) throws IOException {
+        java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        for (int n; (n = input.read(buffer)) != -1;) {
+            if (output.size() + n > 512 * 1024) return "";
+            output.write(buffer, 0, n);
+        }
+        byte[] bytes = output.toByteArray();
+        if (bytes.length >= 2 && ((bytes[0] & 255) == 255 && (bytes[1] & 255) == 254
+            || (bytes[0] & 255) == 254 && (bytes[1] & 255) == 255)) {
+            return new String(bytes, java.nio.charset.StandardCharsets.UTF_16).trim();
+        }
+        String text = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+        if (text.indexOf(0xfffd) >= 0) text = new String(bytes, java.nio.charset.Charset.forName("GB18030"));
+        return text.replaceFirst("^\uFEFF", "").trim();
+    }
+
+    private static void readCover(JSObject result, MetadataSource source) {
+        MediaMetadataRetriever metadata = new MediaMetadataRetriever();
+        try {
+            source.configure(metadata);
+            putCover(result, metadata.getEmbeddedPicture());
+        } catch (Exception ignored) { /* Use the player placeholder. */ }
+        finally { try { metadata.release(); } catch (Exception ignored) {} }
+    }
+
+    static void putCover(JSObject result, byte[] bytes) {
+        if (bytes == null) return;
+        try {
+            android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
+            options.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+            options.inSampleSize = 1;
+            while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > 384) options.inSampleSize *= 2;
+            options.inJustDecodeBounds = false;
+            android.graphics.Bitmap image = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+            if (image == null) return;
+            try {
+                java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
+                if (image.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, output)) {
+                    result.put("artwork", "data:image/jpeg;base64," +
+                        android.util.Base64.encodeToString(output.toByteArray(), android.util.Base64.NO_WRAP));
+                }
+            } finally { image.recycle(); }
+        } catch (Exception ignored) { /* Use the player placeholder. */ }
+    }
+
+    @PluginMethod public void findDownloadDuplicate(PluginCall call) {
+        io.execute(() -> {
+            String failure = "无法打开 SMB 连接，请检查 NAS 连接及读取权限";
+            try {
+                Uri root = Uri.parse(call.getString("uri", ""));
+                Login login = loginFor(root);
+                List<String> segments = root.getPathSegments();
+                if (segments.isEmpty()) throw new IOException("请选择 SMB 共享文件夹");
+                String folder = path(segments.subList(1, segments.size()));
+                var names = call.getArray("names", new JSArray()).toList();
+                try (SMBClient client = new SMBClient(CONFIG);
+                     Connection connection = client.connect(login.host);
+                     DiskShare share = connect(connection, login, path(segments.subList(0, 1)))) {
+                    failure = "无法读取当前 SMB 扫描目录，请确认目录仍然存在";
+                    for (Object value : call.getArray("candidates", new JSArray()).toList()) {
+                        Uri candidate = Uri.parse(String.valueOf(value));
+                        List<String> parts = candidate.getPathSegments();
+                        if (SCHEME.equals(candidate.getScheme()) && login.id.equals(candidate.getAuthority())
+                                && parts.size() > segments.size() && parts.subList(0, segments.size()).equals(segments)
+                                && existingAudio(share, parts)) {
+                            call.resolve(new JSObject().put("exists", true));
+                            return;
+                        }
+                    }
+                    for (var item : share.list(folder)) {
+                        String name = item.getFileName();
+                        int dot = name.lastIndexOf('.');
+                        if (item.getEndOfFile() > 0 && !directory(item.getFileAttributes()) && isAudio(name)
+                                && dot > 0 && names.contains(normalizeDownloadName(name.substring(0, dot)))) {
+                            call.resolve(new JSObject().put("exists", true));
+                            return;
+                        }
+                    }
+                    call.resolve(new JSObject().put("exists", false));
+                }
+            } catch (Exception error) {
+                android.util.Log.w("ShiyinSmb", "Download duplicate check failed", error);
+                call.reject(failure);
+            }
+        });
+    }
+
+    private static boolean existingAudio(DiskShare share, List<String> parts) {
+        try {
+            return share.fileExists(path(parts.subList(1, parts.size())));
+        } catch (RuntimeException error) {
+            android.util.Log.w("ShiyinSmb", "Unable to verify scanned download candidate", error);
+            return false;
+        }
+    }
+
+    private static String normalizeDownloadName(String value) {
+        return java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC)
+            .replaceAll("[\\s\\p{Z}]+", " ").trim().toLowerCase(Locale.ROOT);
+    }
+
+    static String publishDownload(Uri directory, String filename, boolean allowRename,
+                                  ShiyinNetwork.DownloadWriter writer) throws IOException {
+        Login login = loginFor(directory);
+        List<String> segments = directory.getPathSegments();
+        if (segments.isEmpty()) throw new IOException("请选择 SMB 共享文件夹");
+        String folder = path(segments.subList(1, segments.size()));
+        String prefix = folder.isEmpty() ? "" : folder + "\\";
+        String temporary = prefix + ".shiyin-" + UUID.randomUUID() + ".part";
+        try (SMBClient client = new SMBClient(CONFIG);
+             Connection connection = client.connect(login.host);
+             DiskShare share = connect(connection, login, path(segments.subList(0, 1)))) {
+            boolean created = false;
+            boolean published = false;
+            try {
+                try (File file = share.openFile(temporary, EnumSet.of(AccessMask.GENERIC_WRITE),
+                        null, SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_CREATE, null);
+                     java.io.OutputStream output = file.getOutputStream()) {
+                    created = true;
+                    writer.write(output);
+                }
+                String name = filename;
+                int dot = filename.lastIndexOf('.');
+                for (int index = 1; share.fileExists(prefix + name) || share.folderExists(prefix + name); index++) {
+                    if (!allowRename) throw new IOException("Sidecar name already exists");
+                    name = filename.substring(0, dot) + " (" + index + ")" + filename.substring(dot);
+                }
+                try (File file = share.openFile(temporary, EnumSet.of(AccessMask.DELETE),
+                        null, SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null)) {
+                    file.rename(prefix + name, false);
+                    published = true;
+                }
+                return name;
+            } finally {
+                if (created && !published) {
+                    try { share.rm(temporary); } catch (RuntimeException ignored) { }
+                }
+            }
+        }
     }
 
     private static File audioFile(DiskShare share, List<String> segments) {
@@ -228,7 +552,7 @@ public class ShiyinSmb extends Plugin {
 
     private interface MetadataSource { void configure(MediaMetadataRetriever metadata); }
 
-    private static void readMetadata(JSObject song, MetadataSource source) {
+    private static boolean readMetadata(JSObject song, MetadataSource source) {
         MediaMetadataRetriever metadata = new MediaMetadataRetriever();
         try {
             source.configure(metadata);
@@ -237,12 +561,14 @@ public class ShiyinSmb extends Plugin {
             song.put("album", metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM));
             String duration = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
             if (duration != null) song.put("duration", Long.parseLong(duration) / 1000.0);
-        } catch (Exception ignored) { /* File name remains available. */ }
+            return true;
+        } catch (Exception ignored) { return false; }
         finally { try { metadata.release(); } catch (Exception ignored) {} }
     }
 
     private static Login loginFor(Uri uri) throws IOException {
         Login login = active;
+        if (login == null || !login.id.equals(uri.getAuthority())) login = saved;
         if (login == null || !SCHEME.equals(uri.getScheme()) || !login.id.equals(uri.getAuthority())) {
             throw new IOException("请重新连接 SMB 共享");
         }
@@ -254,7 +580,7 @@ public class ShiyinSmb extends Plugin {
             try {
                 Uri uri = Uri.parse(call.getString("uri", ""));
                 Login login = loginFor(uri);
-                call.resolve(uri.getPathSegments().isEmpty() ? shares(login) : smbDirectory(login, uri, false));
+                call.resolve(uri.getPathSegments().isEmpty() ? shares(login) : smbDirectory(login, uri, false, ignored -> {}));
             } catch (Exception error) {
                 call.reject("无法读取 SMB 文件夹，请检查连接或重新登录");
             }
@@ -265,17 +591,35 @@ public class ShiyinSmb extends Plugin {
         io.execute(() -> {
             try {
                 Uri uri = Uri.parse(call.getString("uri", ""));
-                if ("content".equals(uri.getScheme())) call.resolve(scanLocal(uri));
-                else call.resolve(smbDirectory(loginFor(uri), uri, true));
+                if ("content".equals(uri.getScheme())) call.resolve(scanLocal(uri, this::notifyScanProgress));
+                else {
+                    Login login = loginFor(uri);
+                    JSObject result = smbDirectory(login, uri, true, this::notifyScanProgress);
+                    if (login != saved) {
+                        if (!preferences().edit().putString("id", login.id).putString("host", login.host)
+                            .putString("user", login.user).putString("password", login.password).commit()) {
+                            throw new IOException("无法保存 SMB 连接");
+                        }
+                        saved = login;
+                    }
+                    call.resolve(result);
+                }
             } catch (Exception error) {
                 call.reject("无法扫描音乐目录，请检查权限或重新连接");
             }
         });
     }
 
+    private void notifyScanProgress(int scanned) {
+        JSObject event = new JSObject();
+        event.put("scanned", scanned);
+        notifyListeners("scanProgress", event);
+    }
+
     @PluginMethod public void chooseLocal(PluginCall call) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         startActivityForResult(call, intent, "localChosen");
     }
 
@@ -287,7 +631,9 @@ public class ShiyinSmb extends Plugin {
             return;
         }
         try {
-            getContext().getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            int flags = result.getData().getFlags()
+                & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            getContext().getContentResolver().takePersistableUriPermission(uri, flags);
             JSObject response = new JSObject();
             response.put("uri", uri.toString());
             call.resolve(response);
@@ -296,7 +642,7 @@ public class ShiyinSmb extends Plugin {
         }
     }
 
-    private JSObject scanLocal(Uri tree) throws IOException {
+    private JSObject scanLocal(Uri tree, IntConsumer progress) throws IOException {
         var resolver = getContext().getContentResolver();
         ArrayDeque<String> pending = new ArrayDeque<>();
         var visited = new java.util.HashSet<String>();
@@ -305,6 +651,7 @@ public class ShiyinSmb extends Plugin {
         visited.add(root);
         JSArray entries = new JSArray();
         int failures = 0;
+        int scanned = 0;
         String[] columns = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
             Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE};
         while (!pending.isEmpty()) {
@@ -323,6 +670,8 @@ public class ShiyinSmb extends Plugin {
                         JSObject song = entry(name, file, false, cursor.getLong(3));
                         readMetadata(song, metadata -> metadata.setDataSource(getContext(), file));
                         entries.put(song);
+                        scanned++;
+                        if (scanned == 1 || scanned % 10 == 0) progress.accept(scanned);
                     }
                 }
             } catch (Exception error) {
@@ -332,6 +681,7 @@ public class ShiyinSmb extends Plugin {
         }
         JSObject result = listing(entries, tree);
         result.put("failures", failures);
+        result.put("scanned", scanned);
         return result;
     }
 
@@ -351,7 +701,12 @@ public class ShiyinSmb extends Plugin {
             }
 
             @Override public long open(DataSpec spec) throws IOException {
-                source = SCHEME.equals(spec.uri.getScheme()) ? new AudioSource() : existing.createDataSource();
+                if (ShiyinWebDav.SCHEME.equals(spec.uri.getScheme())) {
+                    spec = ShiyinWebDav.audioSpec(spec);
+                    source = ShiyinWebDav.audioSource();
+                } else {
+                    source = SCHEME.equals(spec.uri.getScheme()) ? new AudioSource() : existing.createDataSource();
+                }
                 for (TransferListener listener : listeners) source.addTransferListener(listener);
                 return source.open(spec);
             }

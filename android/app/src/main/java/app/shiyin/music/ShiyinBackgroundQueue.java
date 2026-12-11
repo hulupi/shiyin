@@ -251,6 +251,10 @@ final class ShiyinBackgroundQueue {
         busy = true;
         int requestToken = ++token;
         requestedQuality = quality();
+        if (!track.optString("localPath").isEmpty()) {
+            main.post(() -> complete(requestToken, "", "", null));
+            return;
+        }
         String cached = audioCache.findComplete(track.optString("id"), requestedQuality);
         if (cached != null) {
             main.post(() -> complete(requestToken, "", "", cached));
@@ -290,21 +294,32 @@ final class ShiyinBackgroundQueue {
         if (closed) return;
         if (requestToken == 0) {
             ready = true;
-            if (busy) dispatch(token); else prefetch();
+            if (!busy) prefetch();
+            else if (requested.optString("localPath").isEmpty()) dispatch(token);
             return;
         }
         if (requestToken != token || !busy) return;
         busy = false;
         if (workLock.isHeld()) workLock.release();
-        if (!requestedQuality.equals(quality())) {
+        String localPath = requested.optString("localPath");
+        if (localPath.isEmpty() && !requestedQuality.equals(quality())) {
             resolve(requested, replacing);
             return;
         }
         try {
             if (!error.isEmpty()) throw new Exception(error);
-            Uri uri = cached == null ? ShiyinNetwork.mediaUri(new JSONObject(result).getString("audioUrl"))
-                : ShiyinAudioCache.OFFLINE_URI;
-            String key = cached == null ? ShiyinAudioCache.streamKey(requested.optString("id"), requestedQuality, uri) : cached;
+            Uri uri;
+            String key = null;
+            if (!localPath.isEmpty()) {
+                uri = Uri.parse(localPath);
+                if (!"content".equals(uri.getScheme()) && !ShiyinSmb.SCHEME.equals(uri.getScheme()) && !ShiyinWebDav.SCHEME.equals(uri.getScheme())) {
+                    throw new IllegalArgumentException("Invalid local audio URI");
+                }
+            } else {
+                uri = cached == null ? ShiyinNetwork.mediaUri(new JSONObject(result).getString("audioUrl"))
+                    : ShiyinAudioCache.OFFLINE_URI;
+                key = cached == null ? ShiyinAudioCache.streamKey(requested.optString("id"), requestedQuality, uri) : cached;
+            }
             Bundle extras = new Bundle();
             extras.putString(ShiyinPlaybackService.TRACK_ID, requested.optString("id"));
             extras.putString(ShiyinPlaybackService.QUEUE_OWNER, config.optString("currentId"));
@@ -321,12 +336,12 @@ final class ShiyinBackgroundQueue {
             if (replacing) { player.setMediaItem(item, resumePosition); player.prepare(); }
             else {
                 boolean ended = player.getPlaybackState() == Player.STATE_ENDED;
-                preparedQuality = requestedQuality;
+                preparedQuality = localPath.isEmpty() ? requestedQuality : null;
                 player.addMediaItem(item);
                 if (ended && player.hasNextMediaItem()) { player.seekToNextMediaItem(); player.prepare(); }
             }
             if (wanted) player.play();
-            Log.i("ShiyinPlayback", "Background source ready: " + requested.optString("id"));
+            if (localPath.isEmpty()) Log.i("ShiyinPlayback", "Background source ready: " + requested.optString("id"));
         } catch (Exception failure) {
             Log.w("ShiyinPlayback", "Background resolve failed: " + requested.optString("id") + ": " + failure.getMessage());
             if (resolvingPrevious) {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import type { Track } from "../../../backend/src/contracts";
+import { androidScannedTracks } from "../android/smb";
 import PageLayout from "../components/PageLayout.vue";
 import CollectionView from "../components/CollectionView.vue";
 import { library } from "../stores/library";
@@ -25,7 +26,7 @@ const historyIds = useHistoryOrder(
 const trackIndex = computed(
   () =>
     new Map(
-      [...library.value.tracks, ...(library.value.onlineTracks || [])].map(
+      [...library.value.tracks, ...androidScannedTracks.value, ...(library.value.onlineTracks || [])].map(
         (track) => [track.id, track],
       ),
     ),

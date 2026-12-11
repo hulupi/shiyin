@@ -7,7 +7,7 @@ import { isAndroidWifi, loadArtworkForSampling } from "../android/network";
 import { cachedKuwoArtwork } from "../android/artwork";
 import { useTrackArtwork } from "../stores/useTrackArtwork";
 import { androidPlayback, type AndroidPlaybackItem, type AndroidPlaybackState } from "../android/playback";
-import { androidFileUrl, matchingAndroidTrack } from "../android/smb";
+import { androidFileUrl, readAndroidMediaInfo, currentAndroidTrack, matchingAndroidTrack } from "../android/smb";
 import { playerBarColors } from "../stores/theme";
 import { isAndroidOnline } from "../services/platform";
 import { appUrl } from "../services/urls";
@@ -124,6 +124,14 @@ let nextQueuedId: string | undefined;
 const queueBatchSize = 30;
 const visibleQueueCount = ref(queueBatchSize);
 const queueEnd = ref<HTMLElement>();
+const selectedQueueRow = ref<HTMLElement>();
+function prepareQueuePosition() {
+  const index = queue.value.findIndex(track => track.id === current.value?.id);
+  visibleQueueCount.value = Math.max(queueBatchSize, index + 1);
+}
+function scrollToQueueTrack() {
+  selectedQueueRow.value?.scrollIntoView({ block: "center", inline: "nearest" });
+}
 const visibleQueue = computed(() => queue.value.slice(0, visibleQueueCount.value));
 watch([queueEnd, showQueue, visibleQueueCount], ([end, open], _, onCleanup) => {
   if (!end || !open) return;
@@ -501,6 +509,21 @@ function updateLyrics(url: string, request: number, signal?: AbortSignal) {
   });
 }
 
+function updateLocalLyrics(uri: string, request: number, onlineTrack?: Track) {
+  fetchingLyrics.value = true;
+  void readAndroidMediaInfo(uri, false, true).then(info => {
+    if (request !== lyricRequest) return;
+    if (info.text) lyricText.value = info.text;
+    else if (onlineTrack && androidCatalog?.findOnlineTrack(onlineTrack.id)) {
+      updateLyrics("/online/" + encodeURIComponent(onlineTrack.id) + "/lyrics", request);
+      return;
+    }
+    fetchingLyrics.value = false;
+  }).catch(() => {
+    if (request === lyricRequest) fetchingLyrics.value = false;
+  });
+}
+
 function runNative(action: Parameters<typeof androidPlayback.control>[0]["action"], value?: number, enabled?: boolean) {
   if (!nativeId) return;
   void androidPlayback.control({ action, value, enabled }).then(applyNativeState).catch(message);
@@ -534,14 +557,21 @@ function prefetchOrder(after: Track) {
 }
 
 async function syncServiceQueue() {
-  if (!isAndroidOnline || !nativeId || androidFileUrl(playbackUrl.value)) return;
+  if (!isAndroidOnline || !nativeId) return;
   const owner = nativeId;
   const { findOnlineTrack } = await import('../../../backend/src/modules/catalog/service');
   if (nativeId !== owner) return;
-  const tracks = queue.value.flatMap(track => {
-    const online = track.online && track.available ? findOnlineTrack(track.id) : undefined;
-    return online ? [online] : [];
-  });
+  const tracks: unknown[] = [];
+  for (const track of queue.value) {
+    if (!track.available) continue;
+    const path = androidFileUrl(track.fileLocation) ?? (track.id === current.value?.id ? androidFileUrl(playbackUrl.value) : undefined);
+    if (path) {
+      tracks.push({ id: track.id, title: track.title, artist: track.artist, album: track.album, localPath: path });
+    } else if (track.online) {
+      const online = findOnlineTrack(track.id);
+      if (online) tracks.push(online);
+    }
+  }
   await androidPlayback.configureQueue({ currentId: owner, tracks, sources: readAndroidStorage<unknown[]>('sources', []), wifiQuality: wifiQuality.value, nonWifiQuality: nonWifiQuality.value, mode: playbackMode.value, singleSource: singleSourceFallback.value, nextId: nextQueuedId });
 }
 async function prepareNext() {
@@ -621,7 +651,12 @@ function applyNativeState(state: AndroidPlaybackState) {
     lyricText.value = "";
     failedSources = [];
     refreshedSource = false;
-    updateLyrics('/online/' + encodeURIComponent(track.id) + '/lyrics', ++lyricRequest);
+    const path = androidFileUrl(state.localPath) ?? androidFileUrl(track.fileLocation);
+    playbackUrl.value = path ?? "";
+    playbackSource.value = path?.startsWith("shiyin-smb://") ? "SMB 共享" : path ? "手机目录" : "在线音源";
+    playbackQuality.value = path ? variantQualityName(preferredVariant(currentAndroidTrack(track))) : "";
+    if (path) updateLocalLyrics(path, ++lyricRequest, track.online ? track : undefined);
+    else if (track.online) updateLyrics('/online/' + encodeURIComponent(track.id) + '/lyrics', ++lyricRequest);
   }
   if (state.id !== nativeId) {
     const index = preparedTracks.findIndex(entry => entry.item.id === state.id);
@@ -791,7 +826,11 @@ if (desktopPlayback || isAndroidOnline) {
           nativeId = state.id;
           nativeQueueOwner = state.queueOwner ?? "";
           restorePosition = undefined;
-          updateLyrics("/online/" + encodeURIComponent(activeTrack.id) + "/lyrics", ++lyricRequest);
+          const localUrl = androidFileUrl(state.localPath) ?? androidFileUrl(activeTrack.fileLocation);
+          if (localUrl) {
+            playbackUrl.value = localUrl;
+            updateLocalLyrics(localUrl, ++lyricRequest);
+          } else if (activeTrack.online) updateLyrics("/online/" + encodeURIComponent(activeTrack.id) + "/lyrics", ++lyricRequest);
           applyNativeState(state);
         }
       } catch (error) {
@@ -916,6 +955,7 @@ const playbackQualityLabel = computed(() => {
 });
 
 async function play(track: Track, replace = true, retry = false, position?: number, quality?: string) {
+  if (isAndroidOnline) track = currentAndroidTrack(track);
   if (!track.available) {
     notice.value = "文件暂不可用，请检查目录后重新扫描";
     return;
@@ -1019,13 +1059,14 @@ async function play(track: Track, replace = true, retry = false, position?: numb
       await mediaControl.play(audio.value);
     }
     if (request !== lyricRequest) return;
-    if (!localUrl) updateLyrics(lyricUrl, request, controller.signal);
+    if (localUrl) updateLocalLyrics(localUrl, request, track.online ? track : undefined);
+    else updateLyrics(lyricUrl, request, controller.signal);
     if (track.online) void refresh();
   } catch (e) {
     if (!controller.signal.aborted && request === lyricRequest) {
       buffering.value = false;
       if (isAndroidOnline) nativeId = "";
-      if (isAndroidOnline && track.online && androidFileUrl(playbackUrl.value)) {
+      if (isAndroidOnline && track.online && androidFileUrl(playbackUrl.value) && androidCatalog?.findOnlineTrack(track.id)) {
         void play(track, false, true, position);
         return;
       }
@@ -1105,7 +1146,7 @@ function playbackError() {
   buffering.value = false;
   if (resolving.value || !playbackUrl.value || !current.value) return;
   playing.value = false;
-  if (isAndroidOnline && current.value.online && androidFileUrl(playbackUrl.value)) {
+  if (isAndroidOnline && current.value.online && androidFileUrl(playbackUrl.value) && androidCatalog?.findOnlineTrack(current.value.id)) {
     void play(current.value, false, true, progress.value);
     return;
   }
@@ -1165,12 +1206,17 @@ function recordPlay() {
   playing.value = true;
   if (!current.value || (isAndroidOnline && playbackActivityReported)) return;
   const logPlayback = !playbackActivityReported;
+  const path = isAndroidOnline ? androidFileUrl(playbackUrl.value) ?? androidFileUrl(current.value.fileLocation) : undefined;
+  const localPlayback = path ? {
+    path, title: current.value.title, artist: current.value.artist, quality: playbackQuality.value,
+  } : undefined;
   playbackActivityReported = true;
   api("/history/" + encodeURIComponent(current.value.id), {
     method: "POST",
     body: JSON.stringify({
       logPlayback,
       activityId: logPlayback ? playbackActivityId : undefined,
+      localPlayback,
     }),
   })
     .then((ids) => (library.value.history = ids))
@@ -1333,13 +1379,15 @@ defineExpose({ play: playOnline, enqueue, pause: pausePlayback });
     :direction="queueBottomSheet ? 'btt' : 'rtl'"
     :size="queueBottomSheet ? 'min(72dvh, 560px)' : 'min(420px, 100vw)'"
     append-to-body
+    @open="prepareQueuePosition"
+    @opened="scrollToQueueTrack"
     class="queue-drawer"
     :class="{
       'mobile-bottom-sheet': queueBottomSheet,
       'queue-over-fullscreen-player': queueBottomSheet && showLyrics,
     }"
     ><p v-if="!queue.length" class="subtle">播放一首歌曲，开始创建队列。</p>
-    <div v-for="track in visibleQueue" :key="track.id" class="queue-item">
+    <div v-for="track in visibleQueue" :key="track.id" :ref="el => { if (el && current?.id === track.id) selectedQueueRow = el as HTMLElement }" class="queue-item">
       <el-button
         class="queue-row"
         :class="{ selected: current?.id === track.id }"

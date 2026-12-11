@@ -16,6 +16,19 @@
   }
 }
 
+// Element Plus renders these controls as labels or wrappers around native inputs.
+@media (any-pointer: coarse) {
+  :is(.el-radio, .el-checkbox, .el-checkbox-button, .el-switch),
+  :is(.el-radio, .el-checkbox, .el-checkbox-button, .el-switch) * {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .el-radio:focus:not(:focus-visible):not(.is-focus):not(:active):not(.is-disabled) .el-radio__inner,
+  .el-checkbox-button:not(.is-focus) .el-checkbox-button__inner {
+    box-shadow: none !important;
+  }
+}
+
 @media (hover: none) and (pointer: coarse) {
   button,
   [role="button"],

@@ -12,6 +12,7 @@
     "ipaddr.js": "^2.5.0",
     "music-metadata": "^11.10.3",
     "node-id3": "^0.2.9",
-    "quickjs-emscripten": "^0.32.0"
+    "quickjs-emscripten": "^0.32.0",
+    "webdav": "^5.12.0"
   }
 }

@@ -3,7 +3,6 @@ import { computed, ref, shallowRef } from "vue";
 import { isAndroidOnline } from "./platform";
 
 const defaultPage = isAndroidOnline ? "榜单" : "本地音乐";
-const unavailable = new Set(isAndroidOnline ? ["下载管理"] : []);
 
 export const routeNames: Record<string, string> = {
   首页: "home",
@@ -32,10 +31,9 @@ function readRoute() {
         return part;
       }
     });
-  const matchedPage =
+  const page =
     Object.keys(routeNames).find((key) => routeNames[key] === parts[0]) ||
     defaultPage;
-  const page = unavailable.has(matchedPage) ? defaultPage : matchedPage;
   return {
     page,
     platform: parts[1] || "wy",
@@ -75,7 +73,7 @@ export function navigate(
   query: Record<string, string> = {},
   replace = false,
 ) {
-  if (unavailable.has(page) || !routeNames[page]) page = defaultPage;
+  if (!routeNames[page]) page = defaultPage;
   const path = routeNames[page];
   const detail = ["榜单", "发现歌单"].includes(page)
     ? "/" +

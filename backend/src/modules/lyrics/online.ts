@@ -15,8 +15,11 @@ export async function getOnlineLyrics(track:OnlineTrack,parent?:AbortSignal) {
   const hit=cache.get(track.id);if(hit&&hit.expires>Date.now())return hit.text;
   const signal=parent?AbortSignal.any([parent,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000);
   let text='';
+  if(track.lyricUrl){
+    try{const response=await requestPublic(track.lyricUrl,{signal,headers:{Referer:'https://app.c.nf.migu.cn/'}});if(response.statusCode===200)text=valid(response.text);}
+    catch{/* Try the platform endpoint if the direct lyric URL is unavailable. */}
+  }
   try{
-    if(track.lyricUrl){const response=await requestPublic(track.lyricUrl,{signal,headers:{Referer:'https://app.c.nf.migu.cn/'}});if(response.statusCode===200)text=valid(response.text);}
     if(!text&&track.platform==='wy'){
       const data=(await requestPublic(`https://music.163.com/api/song/lyric?id=${encodeURIComponent(track.songId)}&lv=-1&kv=-1&tv=-1`,{signal})).body as any;text=valid(data.lrc?.lyric);
     }else if(!text&&track.platform==='kw'){
@@ -32,8 +35,17 @@ export async function getOnlineLyrics(track:OnlineTrack,parent?:AbortSignal) {
     }
   }catch{/* Try a source-provided lyric after platform failure. */}
   if(!text)for(const source of [...sources].sort((a,b)=>a.priority-b.priority)){
-    signal.throwIfAborted();if(!source.enabled||!source.capabilities.local?.actions.includes('lyric'))continue;
-    try{const result=await requestSource(source,{source:'local',action:'lyric',info:{musicInfo:track.musicInfo}},signal) as {lyric?:string};text=valid(result?.lyric);if(text)break;}catch{/* Try next compatible source. */}
+    signal.throwIfAborted();if(!source.enabled)continue;
+    const platforms = [track.platform, 'local'] as const;
+    for (const platform of platforms) {
+      if (!source.capabilities[platform]?.actions.includes('lyric')) continue;
+      try {
+        const result = await requestSource(source, { source: platform, action: 'lyric', info: { musicInfo: track.musicInfo } }, signal) as string | { lyric?: string };
+        text = valid(typeof result === 'string' ? result : result?.lyric);
+        if (text) break;
+      } catch { /* Try the next compatible lyric source. */ }
+    }
+    if (text) break;
   }
   if(text){cache.set(track.id,{text,expires:Date.now()+3600000});while(cache.size>500)cache.delete(cache.keys().next().value!);}
   return text;
